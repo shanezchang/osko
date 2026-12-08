@@ -1,0 +1,15 @@
+[package]
+name = "osko-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "osko"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+osko-core = { path = "../osko-core" }
+serde.workspace = true
+serde_json.workspace = true
