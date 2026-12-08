@@ -191,7 +191,12 @@ private struct SidebarDaemonPill: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .glassEffect(
+            .regular
+                .tint((store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme)).opacity(0.14))
+                .interactive(),
+            in: Capsule()
+        )
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 10)

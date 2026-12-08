@@ -6,9 +6,11 @@ struct StorageNetView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                storageSectionCard
-                networkSectionCard
+            GlassEffectContainer(spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
+                    storageSectionCard
+                    networkSectionCard
+                }
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 18)
@@ -24,22 +26,45 @@ struct StorageNetView: View {
     }
 
     private var windowHeader: some View {
-        HStack(spacing: 12) {
-            GlassSegmentedControl(
-                items: MemoryWindowPreset.allCases,
-                selection: Binding(
-                    get: { store.ioWindow },
-                    set: { store.selectIoWindow($0) }
-                ),
-                label: \.label
-            )
+        let host = store.liveSnapshot?.host
+        let hw = store.liveSnapshot?.hardware
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                GlassSegmentedControl(
+                    items: MemoryWindowPreset.allCases,
+                    selection: Binding(
+                        get: { store.ioWindow },
+                        set: { store.selectIoWindow($0) }
+                    ),
+                    label: \.label
+                )
 
-            Spacer()
+                Spacer(minLength: 4)
 
-            if let hw = store.liveSnapshot?.hardware {
-                Text("本次开机累计自 \(MetricFormat.clockMDHM(hw.bootTs))（已运行 \(MetricFormat.duration(hw.systemUptimeSecs))）")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                if let st = host?.ssdTempC {
+                    GlassMetricLens(
+                        label: "SSD",
+                        value: String(format: "%.1f°C", st),
+                        dotColor: LoadTheme.userCPU(scheme)
+                    )
+                }
+
+                if host?.netVpnActive == true {
+                    GlassStatusPill(
+                        text: "隧道活跃",
+                        icon: "lock.shield.fill",
+                        tint: LoadTheme.memoryApp(scheme),
+                        foreground: LoadTheme.memoryApp(scheme)
+                    )
+                }
+
+                if let hw {
+                    GlassMetricLens(
+                        label: "已运行",
+                        value: MetricFormat.duration(hw.systemUptimeSecs),
+                        icon: "clock"
+                    )
+                }
             }
         }
     }
@@ -53,7 +78,7 @@ struct StorageNetView: View {
         let pts = store.ioTimeline
         let topDisk = store.topDiskGroups
 
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.userCPU(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("磁盘", systemImage: "internaldrive.fill")
@@ -179,7 +204,7 @@ struct StorageNetView: View {
         let pts = store.ioTimeline
         let listening = (store.liveSnapshot?.devServices ?? []).filter { !$0.ports.isEmpty }
 
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.memoryApp(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("网络", systemImage: "network")

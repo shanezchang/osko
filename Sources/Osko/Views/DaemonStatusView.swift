@@ -11,16 +11,71 @@ struct DaemonStatusView: View {
                 storageTiersCard
                 cliReferenceCard
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .padding(.top, 6)
         }
         .softTopScrollEdge()
-        .background(LoadTheme.canvasBackground(scheme))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            daemonControlDeck
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+        }
+    }
+
+    private var daemonControlDeck: some View {
+        let d = store.liveSnapshot?.daemon
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                GlassMetricLens(
+                    label: store.daemonConnected ? "oskod 运行中" : "oskod 未启动",
+                    value: d.map { "PID \(MetricFormat.pid($0.pid)) · \(MetricFormat.memory($0.selfMemBytes))" } ?? "点击启用",
+                    dotColor: store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme),
+                    tint: store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme)
+                )
+
+                Spacer(minLength: 4)
+
+                if !store.daemonConnected || !DaemonManager.isLaunchAgentInstalled {
+                    Button {
+                        store.installAndStartDaemon()
+                    } label: {
+                        Text(store.daemonLaunching ? "启动中…" : "安装并启动自启服务")
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.small)
+                    .disabled(store.daemonLaunching)
+                }
+
+                if store.daemonConnected {
+                    Button("重启服务") {
+                        store.restartDaemon()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .disabled(store.daemonLaunching)
+
+                    Button("停止服务", role: .destructive) {
+                        store.stopDaemon()
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
+
+                Button("打开数据目录") {
+                    ProcessActions.revealInFinder(path: OskoPaths.dataDirectory.path)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
+        }
     }
 
     private var daemonHealthCard: some View {
         let d = store.liveSnapshot?.daemon
         let cov = store.liveSnapshot?.coverage
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     Circle()
@@ -38,50 +93,6 @@ struct DaemonStatusView: View {
                         .foregroundStyle(.secondary)
                     }
                     Spacer()
-
-                    HStack(spacing: 8) {
-                        if !store.daemonConnected || !DaemonManager.isLaunchAgentInstalled {
-                            Button {
-                                store.installAndStartDaemon()
-                            } label: {
-                                Text(store.daemonLaunching ? "启动中…" : "安装并启动自启服务")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Capsule().fill(LoadTheme.userCPU(scheme)))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(store.daemonLaunching)
-                        }
-                        if store.daemonConnected {
-                            Button {
-                                store.restartDaemon()
-                            } label: {
-                                Text("重启服务")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)))
-                                    .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.7))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(store.daemonLaunching)
-
-                            Button {
-                                store.stopDaemon()
-                            } label: {
-                                Text("停止服务")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(LoadTheme.critical(scheme))
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(LoadTheme.critical(scheme).opacity(0.11)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
                 }
 
                 Divider()

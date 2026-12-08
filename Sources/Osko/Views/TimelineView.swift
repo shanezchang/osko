@@ -33,42 +33,47 @@ struct TimelineView: View {
     }
 
     private var headerControls: some View {
-        HStack(spacing: 12) {
-            GlassSegmentedControl(
-                items: TimeRangePreset.allCases,
-                selection: Binding(
-                    get: { store.timelineRange },
-                    set: { store.selectTimelineRange($0) }
-                ),
-                label: \.label
-            )
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 12) {
+                GlassSegmentedControl(
+                    items: TimeRangePreset.allCases,
+                    selection: Binding(
+                        get: { store.timelineRange },
+                        set: { store.selectTimelineRange($0) }
+                    ),
+                    label: \.label
+                )
 
-            Spacer()
+                Spacer()
 
-            if let brush = store.brushedRange {
-                HStack(spacing: 6) {
-                    Image(systemName: "selection.pin.in.out")
-                        .font(.system(size: 11))
-                        .foregroundStyle(LoadTheme.memoryApp(scheme))
-                    Text("已框选 \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    Button {
-                        store.setBrushedRange(nil)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                if let brush = store.brushedRange {
+                    HStack(spacing: 6) {
+                        Image(systemName: "selection.pin.in.out")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LoadTheme.memoryApp(scheme))
+                        Text("已框选 \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        Button {
+                            store.setBrushedRange(nil)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清除区间选区")
                     }
-                    .buttonStyle(.plain)
-                    .help("清除区间选区")
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .nativeGlassCapsule(tint: LoadTheme.memoryApp(scheme), interactive: true)
+                } else {
+                    Text("拖动曲线可框选任意时段")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .glassEffect(.regular, in: Capsule())
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .nativeGlassCapsule(tint: LoadTheme.memoryApp(scheme), interactive: true)
-            } else {
-                Text("拖动曲线可框选任意时段")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -201,7 +206,7 @@ struct MultiTrackTimelineCard: View {
     let onBrushCommit: (ClosedRange<Int64>?) -> Void
 
     var body: some View {
-        WorkbenchCard(padding: 16) {
+        LiquidGlassPanel(padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 TimelineReadoutBar(points: points, rangePreset: rangePreset, hover: hover)
 

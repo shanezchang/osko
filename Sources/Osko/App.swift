@@ -14,6 +14,7 @@ struct OskoApp: App {
         Window("Osko", id: "workbench") {
             WorkbenchShellView(store: store)
                 .frame(minWidth: 960, minHeight: 620)
+                .containerBackground(.thinMaterial, for: .window)
         }
         .defaultSize(width: 1220, height: 800)
     }

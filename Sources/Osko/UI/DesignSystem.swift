@@ -59,8 +59,8 @@ enum LoadTheme {
 
     static func cardBackground(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.145, green: 0.155, blue: 0.165).opacity(0.86)
-            : Color.white.opacity(0.86)
+            ? Color(red: 0.10, green: 0.115, blue: 0.13).opacity(0.52)
+            : Color.white.opacity(0.58)
     }
 
     static func canvasBackground(_ scheme: ColorScheme) -> Color {
@@ -68,25 +68,27 @@ enum LoadTheme {
     }
 
     static func hairline(_ scheme: ColorScheme) -> Color {
-        Color.primary.opacity(scheme == .dark ? 0.11 : 0.085)
+        scheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.black.opacity(0.08)
     }
 
     static func topSpecular(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.15)
+            ? Color.white.opacity(0.26)
             : Color.white.opacity(0.95)
     }
 
     static func selectionFill(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.085)
-            : Color.primary.opacity(0.058)
+            ? Color.white.opacity(0.10)
+            : Color.primary.opacity(0.065)
     }
 
     static func selectionBorder(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.12)
-            : Color.primary.opacity(0.10)
+            ? Color.white.opacity(0.16)
+            : Color.primary.opacity(0.11)
     }
 
     static func runtimeTint(_ runtime: String, scheme: ColorScheme) -> Color {
@@ -102,63 +104,108 @@ enum LoadTheme {
     }
 }
 
-/// Subtle, zero-IOSurface ambient surface behind detail content.
-/// Avoids `.drawingGroup()` and `.backgroundExtensionEffect()` full-window mirror passes so scrolling stays locked at 120Hz.
+/// Translucent atmospheric 3x3 MeshGradient veil over macOS's `.thinMaterial` window backdrop.
+/// Gives every Liquid Glass sidebar, toolbar, HUD capsule, and glass panel rich luminous color to refract.
 struct AmbientCanvasBackdrop: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        ZStack {
-            Color(nsColor: .windowBackgroundColor)
+        let colors: [Color] = scheme == .dark
+            ? [
+                Color(red: 0.05, green: 0.11, blue: 0.16).opacity(0.45),
+                Color(red: 0.05, green: 0.15, blue: 0.15).opacity(0.38),
+                Color(red: 0.06, green: 0.18, blue: 0.16).opacity(0.48),
+                Color(red: 0.06, green: 0.10, blue: 0.16).opacity(0.42),
+                Color(red: 0.05, green: 0.08, blue: 0.11).opacity(0.34),
+                Color(red: 0.08, green: 0.13, blue: 0.15).opacity(0.38),
+                Color(red: 0.05, green: 0.07, blue: 0.10).opacity(0.44),
+                Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.38),
+                Color(red: 0.05, green: 0.11, blue: 0.14).opacity(0.45)
+            ]
+            : [
+                Color(red: 0.84, green: 0.92, blue: 0.98).opacity(0.42),
+                Color(red: 0.90, green: 0.96, blue: 0.96).opacity(0.34),
+                Color(red: 0.82, green: 0.95, blue: 0.91).opacity(0.46),
+                Color(red: 0.88, green: 0.92, blue: 0.97).opacity(0.36),
+                Color(red: 0.95, green: 0.96, blue: 0.98).opacity(0.28),
+                Color(red: 0.89, green: 0.95, blue: 0.94).opacity(0.36),
+                Color(red: 0.92, green: 0.94, blue: 0.97).opacity(0.38),
+                Color(red: 0.95, green: 0.95, blue: 0.97).opacity(0.32),
+                Color(red: 0.87, green: 0.93, blue: 0.97).opacity(0.42)
+            ]
 
-            RadialGradient(
-                colors: [
-                    LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.11 : 0.065),
-                    Color.clear
-                ],
-                center: UnitPoint(x: 0.86, y: 0.06),
-                startRadius: 20,
-                endRadius: 520
-            )
-
-            RadialGradient(
-                colors: [
-                    LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.08 : 0.05),
-                    Color.clear
-                ],
-                center: UnitPoint(x: 0.08, y: 0.28),
-                startRadius: 10,
-                endRadius: 460
-            )
-        }
+        MeshGradient(
+            width: 3,
+            height: 3,
+            points: [
+                [0.0, 0.0], [0.5, 0.0], [1.0, 0.0],
+                [0.0, 0.5], [0.5, 0.5], [1.0, 0.5],
+                [0.0, 1.0], [0.5, 1.0], [1.0, 1.0]
+            ],
+            colors: colors
+        )
         .ignoresSafeArea()
     }
 }
 
-/// Elevated macOS 26 card with analytical shape shadow strictly on the background `RoundedRectangle`
-/// (NEVER `.shadow()` on the compound card container — avoids CoreAnimation offscreen alpha compositing passes!).
+/// True native macOS 26 Liquid Glass hero panel (20pt continuous squircle with real Metal refraction & specular lensing).
+/// Group sibling `LiquidGlassPanel`s inside a `GlassEffectContainer` so they share a single GPU compositing pass.
+struct LiquidGlassPanel<Content: View>: View {
+    let padding: CGFloat
+    let cornerRadius: CGFloat
+    let tint: Color?
+    let interactive: Bool
+    @ViewBuilder let content: Content
+
+    init(
+        padding: CGFloat = 16,
+        cornerRadius: CGFloat = 20,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.padding = padding
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+        self.interactive = interactive
+        self.content = content()
+    }
+
+    var body: some View {
+        let base: Glass = tint.map { .regular.tint($0.opacity(0.12)) } ?? .regular
+        content
+            .padding(padding)
+            .glassEffect(
+                interactive ? base.interactive() : base,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+    }
+}
+
+/// Translucent frosted content card (20pt squircle + crystalline specular rim) designed for dense scrolling tables & lists.
+/// Keeps zero per-row backdrop blur so 120Hz scrolling stays silky while blending seamlessly with `LiquidGlassPanel`.
 struct WorkbenchCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let padding: CGFloat
     @ViewBuilder let content: Content
 
-    init(padding: CGFloat = 15, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
         self.padding = padding
         self.content = content()
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         content
             .padding(padding)
             .background {
                 shape
                     .fill(LoadTheme.cardBackground(scheme))
                     .shadow(
-                        color: Color.black.opacity(scheme == .dark ? 0.18 : 0.04),
-                        radius: 4,
+                        color: Color.black.opacity(scheme == .dark ? 0.22 : 0.05),
+                        radius: 6,
                         x: 0,
-                        y: 1.5
+                        y: 2
                     )
             }
             .overlay {
@@ -171,9 +218,55 @@ struct WorkbenchCard<Content: View>: View {
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.85
+                    lineWidth: 0.9
                 )
             }
+    }
+}
+
+/// Floating interactive Liquid Glass metric lens for pinned HUD decks (`.safeAreaInset(edge: .top)`).
+struct GlassMetricLens: View {
+    let label: String
+    let value: String
+    var icon: String? = nil
+    var dotColor: Color? = nil
+    var tint: Color? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        let pill = HStack(spacing: 6) {
+            if let dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6.5, height: 6.5)
+            } else if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tint ?? .secondary)
+            }
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.primary)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .contentShape(Capsule())
+
+        let baseGlass: Glass = tint.map { .regular.tint($0.opacity(0.14)) } ?? .regular
+        if let action {
+            Button(action: action) {
+                pill
+            }
+            .buttonStyle(.plain)
+            .glassEffect(baseGlass.interactive(), in: Capsule())
+        } else {
+            pill
+                .glassEffect(baseGlass, in: Capsule())
+        }
     }
 }
 

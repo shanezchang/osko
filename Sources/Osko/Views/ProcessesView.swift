@@ -28,48 +28,66 @@ struct ProcessesView: View {
         let maxMem = max(UInt64(512 * 1_048_576), groups.map(\.memBytes).max() ?? 1)
 
         return VStack(spacing: 0) {
-            // Floating Liquid Glass controls bar
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    TextField("搜索应用、进程名、PID 或端口…", text: $store.searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                    if !store.searchText.isEmpty {
-                        Button {
-                            store.searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.tertiary)
+            // Pinned Floating Liquid Glass Controls Deck
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        TextField("搜索应用、进程名、PID 或端口…", text: $store.searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                        if !store.searchText.isEmpty {
+                            Button {
+                                store.searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6.5)
-                .glassEffect(.regular.interactive(), in: Capsule())
-                .frame(maxWidth: 276)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6.5)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .frame(maxWidth: 276)
 
-                GlassSegmentedControl(
-                    items: ProcessCategoryFilter.allCases,
-                    selection: $store.categoryFilter,
-                    label: \.label
-                )
+                    GlassSegmentedControl(
+                        items: ProcessCategoryFilter.allCases,
+                        selection: $store.categoryFilter,
+                        label: \.label
+                    )
 
-                Spacer()
+                    Spacer()
 
-                // Sort menu
-                Picker("排序", selection: $store.processSort) {
-                    ForEach(ProcessSortKey.allCases) { key in
-                        Text("按 \(key.label)").tag(key)
+                    Menu {
+                        ForEach(ProcessSortKey.allCases) { key in
+                            Button {
+                                store.processSort = key
+                            } label: {
+                                if store.processSort == key {
+                                    Label("按 \(key.label)", systemImage: "checkmark")
+                                } else {
+                                    Text("按 \(key.label)")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("按 \(store.processSort.label)")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Capsule())
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 116)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)

@@ -24,39 +24,40 @@ struct MemoryView: View {
     }
 
     private var headerStrip: some View {
-        HStack(spacing: 12) {
-            GlassSegmentedControl(
-                items: MemoryWindowPreset.allCases,
-                selection: Binding(
-                    get: { store.memoryWindow },
-                    set: { store.selectMemoryWindow($0) }
-                ),
-                label: \.label
-            )
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                GlassSegmentedControl(
+                    items: MemoryWindowPreset.allCases,
+                    selection: Binding(
+                        get: { store.memoryWindow },
+                        set: { store.selectMemoryWindow($0) }
+                    ),
+                    label: \.label
+                )
 
-            Spacer()
+                Spacer(minLength: 4)
 
-            if let h = store.liveSnapshot?.host {
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        statPill("内存", "\(MetricFormat.memory(h.memUsed)) / \(MetricFormat.memory(h.memPhysical))", LoadTheme.memoryApp(scheme))
-                        statPill("压缩", MetricFormat.memory(h.memCompressed), LoadTheme.memoryCompressed(scheme))
-                        statPill("Swap", MetricFormat.memory(h.swapUsed), h.swapUsed > 128 * 1_048_576 ? LoadTheme.systemCPU(scheme) : .secondary)
-                    }
+                if let h = store.liveSnapshot?.host {
+                    GlassMetricLens(
+                        label: "内存",
+                        value: "\(MetricFormat.memory(h.memUsed)) / \(MetricFormat.memory(h.memPhysical))",
+                        dotColor: LoadTheme.memoryApp(scheme),
+                        tint: LoadTheme.memoryApp(scheme)
+                    )
+                    GlassMetricLens(
+                        label: "压缩",
+                        value: MetricFormat.memory(h.memCompressed),
+                        dotColor: LoadTheme.memoryCompressed(scheme)
+                    )
+                    GlassMetricLens(
+                        label: "Swap",
+                        value: MetricFormat.memory(h.swapUsed),
+                        dotColor: h.swapUsed > 128 * 1_048_576 ? LoadTheme.systemCPU(scheme) : .secondary,
+                        tint: h.swapUsed > 128 * 1_048_576 ? LoadTheme.systemCPU(scheme) : nil
+                    )
                 }
             }
         }
-    }
-
-    private func statPill(_ title: String, _ val: String, _ color: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
-            Text(val).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .glassEffect(.regular, in: Capsule())
     }
 
     private var compositionAndHistoryCard: some View {
@@ -64,7 +65,7 @@ struct MemoryView: View {
         let pts = store.memoryTimeline
         let physGiB = max(1.0, Double(host?.memPhysical ?? pts.map(\.memPhysical).max() ?? 1) / 1_073_741_824.0)
 
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.memoryApp(scheme)) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("内存趋势（近 \(store.memoryWindow.label)）", systemImage: "chart.xyaxis.line")

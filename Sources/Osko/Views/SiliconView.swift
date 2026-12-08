@@ -6,15 +6,16 @@ struct SiliconView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                hardwareBanner
-                perCoreClusterCard
+            GlassEffectContainer(spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
+                    perCoreClusterCard
 
-                HStack(alignment: .top, spacing: 12) {
-                    gpuCockpitCard
-                        .frame(maxWidth: .infinity)
-                    thermalAndFansCard
-                        .frame(maxWidth: .infinity)
+                    HStack(alignment: .top, spacing: 12) {
+                        gpuCockpitCard
+                            .frame(maxWidth: .infinity)
+                        thermalAndFansCard
+                            .frame(maxWidth: .infinity)
+                    }
                 }
             }
             .padding(.horizontal, 18)
@@ -23,7 +24,50 @@ struct SiliconView: View {
         }
         .softTopScrollEdge()
         .safeAreaInset(edge: .top, spacing: 0) {
-            HStack {
+            siliconGlassDeck
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+        }
+    }
+
+    private var siliconGlassDeck: some View {
+        let hw = store.liveSnapshot?.hardware
+        let host = store.liveSnapshot?.host
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "cpu.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(LoadTheme.userCPU(scheme))
+                    Text(hw?.chipName ?? "Apple Silicon")
+                        .font(.system(size: 13, weight: .bold))
+                    if let model = hw?.modelId {
+                        Text(model)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let hw {
+                        Text("·").foregroundStyle(.tertiary)
+                        Text("\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P · \(hw.gpuCores) GPU · \(MetricFormat.memory(hw.memPhysicalBytes))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .glassEffect(.regular, in: Capsule())
+
+                Spacer(minLength: 4)
+
+                if let ct = host?.cpuTempC {
+                    GlassMetricLens(
+                        label: "CPU",
+                        value: String(format: "%.1f°C", ct),
+                        dotColor: ct >= 82 ? LoadTheme.critical(scheme) : LoadTheme.userCPU(scheme)
+                    )
+                }
+
                 GlassSegmentedControl(
                     items: MemoryWindowPreset.allCases,
                     selection: Binding(
@@ -32,73 +76,6 @@ struct SiliconView: View {
                     ),
                     label: \.label
                 )
-                Spacer()
-                if let hw = store.liveSnapshot?.hardware, hw.systemUptimeSecs > 0 {
-                    Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-        }
-    }
-
-    // MARK: - Hardware Identity Header
-
-    private var hardwareBanner: some View {
-        let hw = store.liveSnapshot?.hardware
-        return WorkbenchCard(padding: 14) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.20 : 0.12))
-                        .frame(width: 42, height: 42)
-                    Image(systemName: "cpu.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(LoadTheme.userCPU(scheme))
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(hw?.chipName ?? "Apple Silicon")
-                            .font(.system(size: 16, weight: .bold))
-                        if let model = hw?.modelId {
-                            Text(model)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.primary.opacity(0.06)))
-                        }
-                        if let os = hw?.osVersion {
-                            Text(os)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if let hw {
-                        HStack(spacing: 10) {
-                            Text("\(hw.cpuCoresTotal) 核 CPU（\(hw.cpuCoresEfficiency)E + \(hw.cpuCoresPerformance)P）")
-                            Text("·").foregroundStyle(.tertiary)
-                            if hw.gpuCores > 0 {
-                                Text("\(hw.gpuCores) 核 GPU")
-                                Text("·").foregroundStyle(.tertiary)
-                            }
-                            Text("\(MetricFormat.memory(hw.memPhysicalBytes)) 统一内存")
-                            if hw.systemUptimeSecs > 0 {
-                                Text("·").foregroundStyle(.tertiary)
-                                Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
-                            }
-                        }
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer()
             }
         }
     }
@@ -111,7 +88,7 @@ struct SiliconView: View {
         let eCores = cores.filter(\.isEfficiency)
         let pCores = cores.filter { !$0.isEfficiency }
 
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.userCPU(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("核心负载", systemImage: "square.grid.3x3.topleft.filled")
@@ -238,7 +215,7 @@ struct SiliconView: View {
         let gpuSeries = store.ioTimeline.compactMap(\.gpuPct)
         let gpuTitle = (hw?.gpuCores ?? 0) > 0 ? "GPU · \(hw!.gpuCores) 核" : "GPU"
 
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.memoryApp(scheme)) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label(gpuTitle, systemImage: "cube.transparent")
@@ -255,6 +232,7 @@ struct SiliconView: View {
                     Text(host?.gpuPct.map { String(format: "%.0f%%", $0) } ?? "—")
                         .font(.system(size: 30, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                     VStack(alignment: .leading, spacing: 1) {
                         Text("活跃显存 \(MetricFormat.memory(host?.gpuMem))")
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -313,7 +291,7 @@ struct SiliconView: View {
         let host = store.liveSnapshot?.host
         let cpuTemps = store.ioTimeline.compactMap(\.cpuTempC)
 
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.systemCPU(scheme)) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Label("温度与风扇", systemImage: "thermometer.medium")

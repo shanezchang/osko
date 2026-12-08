@@ -7,18 +7,19 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                hardwareIdentityStrip
                 verdictBanner
 
-                // 2x2 Subsystem Cards (static layout — avoids LazyVGrid scroll relayout jitter)
-                VStack(spacing: 12) {
-                    HStack(alignment: .top, spacing: 12) {
-                        cpuCard.frame(maxWidth: .infinity)
-                        memoryCard.frame(maxWidth: .infinity)
-                    }
-                    HStack(alignment: .top, spacing: 12) {
-                        powerCard.frame(maxWidth: .infinity)
-                        ioAndGpuCard.frame(maxWidth: .infinity)
+                // 2x2 Batched Native Liquid Glass Hero Pods (single unified GlassEffectContainer GPU pass)
+                GlassEffectContainer(spacing: 12) {
+                    VStack(spacing: 12) {
+                        HStack(alignment: .top, spacing: 12) {
+                            cpuCard.frame(maxWidth: .infinity)
+                            memoryCard.frame(maxWidth: .infinity)
+                        }
+                        HStack(alignment: .top, spacing: 12) {
+                            powerCard.frame(maxWidth: .infinity)
+                            ioAndGpuCard.frame(maxWidth: .infinity)
+                        }
                     }
                 }
 
@@ -37,87 +38,99 @@ struct OverviewView: View {
                     .frame(width: 344)
                 }
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .padding(.top, 6)
         }
         .softTopScrollEdge()
-        .background(LoadTheme.canvasBackground(scheme))
-    }
-
-    // MARK: - Apple Silicon Hardware Identity Strip
-
-    private var hardwareIdentityStrip: some View {
-        let hw = store.liveSnapshot?.hardware
-        let host = store.liveSnapshot?.host
-        return WorkbenchCard(padding: 12) {
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(LoadTheme.userCPU(scheme))
-                    Text(hw?.chipName ?? "Apple Silicon")
-                        .font(.system(size: 13, weight: .bold))
-                    if let hw {
-                        Text("\(hw.cpuCoresTotal)核(\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        if hw.gpuCores > 0 {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("\(hw.gpuCores)核 GPU")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("·").foregroundStyle(.tertiary)
-                        Text(MetricFormat.memory(hw.memPhysicalBytes))
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        if let diskTot = host?.diskTotalBytes, diskTot > 0 {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("\(MetricFormat.storageDecimal(diskTot)) SSD")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                // Live Silicon Thermal & Fan Strip (quiet until elevated)
-                HStack(spacing: 10) {
-                    if let ct = host?.cpuTempC {
-                        tempMiniPill("CPU", ct)
-                    }
-                    if let gt = host?.gpuTempC {
-                        tempMiniPill("GPU", gt)
-                    }
-                    if let fans = host?.fans, !fans.isEmpty {
-                        let fanText = fans.map { "\(Int($0.rpm.rounded()))" }.joined(separator: "/")
-                        HStack(spacing: 4) {
-                            Image(systemName: "fanblades.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                            Text("\(fanText) RPM")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Button("芯片详情 ›") {
-                        store.selectSection(.silicon)
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: 11.5))
-                }
-            }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            hardwareGlassDeck
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
         }
     }
 
-    private func tempMiniPill(_ label: String, _ temp: Double) -> some View {
-        let hot = temp >= 82
-        let warm = temp >= 70
-        return HStack(spacing: 3) {
-            Text(label).font(.system(size: 10.5)).foregroundStyle(.tertiary)
-            Text(String(format: "%.0f°C", temp))
-                .font(.system(size: 11, weight: hot ? .bold : .medium, design: .monospaced))
-                .foregroundStyle(hot ? LoadTheme.critical(scheme) : (warm ? LoadTheme.systemCPU(scheme) : .secondary))
+    // MARK: - Pinned Floating Liquid Glass Hardware HUD Deck
+
+    private var hardwareGlassDeck: some View {
+        let hw = store.liveSnapshot?.hardware
+        let host = store.liveSnapshot?.host
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                // Primary Chip Identity Capsule
+                Button {
+                    store.selectSection(.silicon)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "cpu")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LoadTheme.userCPU(scheme))
+                        Text(hw?.chipName ?? "Apple Silicon")
+                            .font(.system(size: 12.5, weight: .bold))
+                        if let hw {
+                            Text("\(hw.cpuCoresTotal)核(\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            if hw.gpuCores > 0 {
+                                Text("·").foregroundStyle(.tertiary)
+                                Text("\(hw.gpuCores)核 GPU")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text("·").foregroundStyle(.tertiary)
+                            Text(MetricFormat.memory(hw.memPhysicalBytes))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            if let diskTot = host?.diskTotalBytes, diskTot > 0 {
+                                Text("·").foregroundStyle(.tertiary)
+                                Text("\(MetricFormat.storageDecimal(diskTot)) SSD")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                if let ct = host?.cpuTempC {
+                    GlassMetricLens(
+                        label: "CPU",
+                        value: String(format: "%.0f°C", ct),
+                        dotColor: ct >= 82 ? LoadTheme.critical(scheme) : (ct >= 70 ? LoadTheme.systemCPU(scheme) : LoadTheme.userCPU(scheme)),
+                        tint: ct >= 82 ? LoadTheme.critical(scheme) : nil
+                    ) {
+                        store.selectSection(.silicon)
+                    }
+                }
+
+                if let gt = host?.gpuTempC {
+                    GlassMetricLens(
+                        label: "GPU",
+                        value: String(format: "%.0f°C", gt),
+                        dotColor: gt >= 80 ? LoadTheme.critical(scheme) : LoadTheme.memoryApp(scheme)
+                    ) {
+                        store.selectSection(.silicon)
+                    }
+                }
+
+                if let fans = host?.fans, !fans.isEmpty {
+                    let fanText = fans.map { "\(Int($0.rpm.rounded()))" }.joined(separator: "/")
+                    GlassMetricLens(
+                        label: "风扇",
+                        value: "\(fanText) RPM",
+                        icon: "fanblades.fill"
+                    ) {
+                        store.selectSection(.silicon)
+                    }
+                }
+            }
         }
     }
 
@@ -208,7 +221,7 @@ struct OverviewView: View {
     private var cpuCard: some View {
         let host = store.liveSnapshot?.host
         let spark = store.overviewTimeline15m.map(\.cpuTotal)
-        return WorkbenchCard {
+        return LiquidGlassPanel(tint: LoadTheme.userCPU(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("CPU", systemImage: "cpu")
@@ -226,6 +239,7 @@ struct OverviewView: View {
                     Text(MetricFormat.percent(host?.cpuTotal))
                         .font(.system(size: 27, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                         .foregroundStyle(.primary)
                     if let h = host {
                         Text("用户 \(MetricFormat.percent(h.cpuUser, decimals: 0)) · 系统 \(MetricFormat.percent(h.cpuSystem, decimals: 0))")
@@ -279,7 +293,7 @@ struct OverviewView: View {
         let host = store.liveSnapshot?.host
         let spark = store.overviewTimeline15m.map { Double($0.memUsed) / 1_073_741_824.0 }
         let physGiB = Double(host?.memPhysical ?? 1) / 1_073_741_824.0
-        return WorkbenchCard {
+        return LiquidGlassPanel(tint: LoadTheme.memoryApp(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("内存", systemImage: "memorychip")
@@ -305,6 +319,7 @@ struct OverviewView: View {
                     Text(MetricFormat.memory(host?.memUsed))
                         .font(.system(size: 27, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                     if let h = host {
                         Text("/ \(MetricFormat.memory(h.memPhysical))")
                             .font(.system(size: 13, weight: .medium))
@@ -346,7 +361,7 @@ struct OverviewView: View {
         let host = store.liveSnapshot?.host
         let spark = store.overviewTimeline15m.compactMap(\.powerWatts)
         let topWk = store.topWakeupGroups.first
-        return WorkbenchCard {
+        return LiquidGlassPanel(tint: LoadTheme.systemCPU(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("功耗与电池", systemImage: "bolt.fill")
@@ -366,6 +381,7 @@ struct OverviewView: View {
                     Text(host?.powerWatts.map { String(format: "%.1f W", $0) } ?? "—")
                         .font(.system(size: 27, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                     if let health = host?.batteryHealthPct {
                         if let temp = host?.batteryTempC {
                             Text(String(format: "电池 %.1f°C · 健康 %.0f%%", temp, health))
@@ -423,7 +439,7 @@ struct OverviewView: View {
     private var ioAndGpuCard: some View {
         let host = store.liveSnapshot?.host
         let hw = store.liveSnapshot?.hardware
-        return WorkbenchCard {
+        return LiquidGlassPanel(tint: LoadTheme.gpuSlate(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Label("GPU · 磁盘 · 网络", systemImage: "dial.medium")
@@ -441,6 +457,7 @@ struct OverviewView: View {
                     Text(host?.gpuPct.map { String(format: "GPU %.0f%%", $0) } ?? "GPU —")
                         .font(.system(size: 27, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                     if let gcores = hw?.gpuCores, gcores > 0 {
                         Text("\(gcores)核")
                             .font(.system(size: 11.5, design: .monospaced))

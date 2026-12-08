@@ -19,21 +19,69 @@ struct EnergyAndDevView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Top Row: Power & Battery + Idle Wakeups Top 10
-                HStack(alignment: .top, spacing: 12) {
-                    powerAndBatteryCard
-                        .frame(width: 340)
-                    wakeupsCard
-                        .frame(maxWidth: .infinity)
+                // Top Row: Batched Liquid Glass Power & Wakeups Hero Cards
+                GlassEffectContainer(spacing: 12) {
+                    HStack(alignment: .top, spacing: 12) {
+                        powerAndBatteryCard
+                            .frame(width: 340)
+                        wakeupsCard
+                            .frame(maxWidth: .infinity)
+                    }
                 }
 
                 // Bottom: Local Dev Services & Listening Ports
                 devServicesCard
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .padding(.top, 6)
         }
         .softTopScrollEdge()
-        .background(LoadTheme.canvasBackground(scheme))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            energyGlassDeck
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+        }
+    }
+
+    private var energyGlassDeck: some View {
+        let host = store.liveSnapshot?.host
+        let hw = store.liveSnapshot?.hardware
+        let portCount = store.liveSnapshot?.devServices.filter { !$0.ports.isEmpty }.count ?? 0
+        return GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if let w = host?.powerWatts {
+                    GlassMetricLens(
+                        label: "实时功耗",
+                        value: String(format: "%.1f W", w),
+                        dotColor: LoadTheme.systemCPU(scheme),
+                        tint: LoadTheme.systemCPU(scheme)
+                    )
+                }
+                if let aw = hw?.adapterWatts {
+                    GlassStatusPill(
+                        text: "\(aw)W 适配器",
+                        icon: "powerplug.fill",
+                        tint: LoadTheme.userCPU(scheme),
+                        foreground: LoadTheme.userCPU(scheme)
+                    )
+                }
+                if let batt = host?.batteryPct {
+                    GlassMetricLens(
+                        label: "电池",
+                        value: String(format: "%.0f%%", batt),
+                        icon: "battery.100percent"
+                    )
+                }
+                Spacer(minLength: 4)
+                GlassMetricLens(
+                    label: "监听端口",
+                    value: "\(portCount) 个进程",
+                    dotColor: LoadTheme.memoryApp(scheme)
+                )
+            }
+        }
     }
 
     private var powerAndBatteryCard: some View {
@@ -41,7 +89,7 @@ struct EnergyAndDevView: View {
         let hw = store.liveSnapshot?.hardware
         let powerSeries = store.overviewTimeline15m.compactMap(\.powerWatts)
         let tot24 = store.windowTotals24h
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16, tint: LoadTheme.systemCPU(scheme)) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
                     Label("功耗与电池", systemImage: "bolt.batteryblock")
@@ -59,6 +107,7 @@ struct EnergyAndDevView: View {
                     Text(host?.powerWatts.map { String(format: "%.1f W", $0) } ?? "—")
                         .font(.system(size: 30, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
                     VStack(alignment: .leading, spacing: 1) {
                         Text("实时功耗")
                             .font(.system(size: 11))
@@ -119,7 +168,7 @@ struct EnergyAndDevView: View {
     private var wakeupsCard: some View {
         let topWk = store.topWakeupGroups
         let maxWk = max(100.0, topWk.map(\.wakeupsPerSec).max() ?? 100.0)
-        return WorkbenchCard(padding: 16) {
+        return LiquidGlassPanel(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Label("高频唤醒", systemImage: "alarm")
