@@ -384,8 +384,8 @@ public final class WorkbenchStore {
 
     // MARK: - Computed View Projections
 
-    public var filteredGroups: [AppGroupDTO] {
-        guard let groups = liveSnapshot?.groups else { return [] }
+    public var processGroupsProjection: (visible: [AppGroupDTO], totalCount: Int) {
+        guard let groups = liveSnapshot?.groups else { return ([], 0) }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = groups.filter { g in
             if categoryFilter != .all && g.category != categoryFilter.rawValue {
@@ -417,24 +417,16 @@ public final class WorkbenchStore {
                 return a.memBytes > b.memBytes
             }
         }
-        if showAllProcesses || !query.isEmpty {
-            return sorted
-        }
-        return Array(sorted.prefix(20))
+        let visible = (showAllProcesses || !query.isEmpty) ? sorted : Array(sorted.prefix(20))
+        return (visible, sorted.count)
+    }
+
+    public var filteredGroups: [AppGroupDTO] {
+        processGroupsProjection.visible
     }
 
     public var totalFilteredGroupCount: Int {
-        guard let groups = liveSnapshot?.groups else { return 0 }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return groups.filter { g in
-            if categoryFilter != .all && g.category != categoryFilter.rawValue { return false }
-            if !query.isEmpty {
-                return g.name.lowercased().contains(query)
-                    || g.listeningPorts.contains { String($0).contains(query) }
-                    || g.processes.contains { $0.name.lowercased().contains(query) || String($0.pid) == query }
-            }
-            return true
-        }.count
+        processGroupsProjection.totalCount
     }
 
     public var selectedGroup: AppGroupDTO? {

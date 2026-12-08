@@ -21,8 +21,9 @@ struct ProcessesView: View {
     }
 
     private var processListPane: some View {
-        let groups = store.filteredGroups
-        let totalCount = store.totalFilteredGroupCount
+        let projection = store.processGroupsProjection
+        let groups = projection.visible
+        let totalCount = projection.totalCount
         let maxCpu = max(25.0, groups.map(\.cpu30s).max() ?? 25.0)
         let maxMem = max(UInt64(512 * 1_048_576), groups.map(\.memBytes).max() ?? 1)
 
@@ -96,7 +97,6 @@ struct ProcessesView: View {
                             maxCpu: maxCpu,
                             maxMem: maxMem,
                             isSelected: store.selectedGroupKey == group.key,
-                            hover: store.rowHover,
                             onSelect: {
                                 if store.selectedGroupKey == group.key {
                                     store.selectGroup(nil)
@@ -138,13 +138,12 @@ private struct ProcessGroupRow: View {
     let maxCpu: Double
     let maxMem: UInt64
     let isSelected: Bool
-    let hover: RowHoverState
     let onSelect: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @State private var isHovered = false
 
     var body: some View {
-        let hovered = hover.hoveredKey == group.key
         Button(action: onSelect) {
             HStack(spacing: 10) {
                 AppIconView(bundlePath: group.bundlePath, category: group.category, size: 22)
@@ -225,7 +224,7 @@ private struct ProcessGroupRow: View {
                     .fill(
                         isSelected
                             ? LoadTheme.selectionFill(scheme)
-                            : (hovered ? Color.primary.opacity(scheme == .dark ? 0.04 : 0.03) : Color.clear)
+                            : (isHovered ? Color.primary.opacity(scheme == .dark ? 0.045 : 0.03) : Color.clear)
                     )
             )
             .overlay(
@@ -236,10 +235,8 @@ private struct ProcessGroupRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isOver in
-            if isOver {
-                hover.hoveredKey = group.key
-            } else if hover.hoveredKey == group.key {
-                hover.hoveredKey = nil
+            if isHovered != isOver {
+                isHovered = isOver
             }
         }
     }

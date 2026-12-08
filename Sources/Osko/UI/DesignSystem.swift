@@ -59,8 +59,8 @@ enum LoadTheme {
 
     static func cardBackground(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.055)
-            : Color.white.opacity(0.76)
+            ? Color(red: 0.145, green: 0.155, blue: 0.165).opacity(0.86)
+            : Color.white.opacity(0.86)
     }
 
     static func canvasBackground(_ scheme: ColorScheme) -> Color {
@@ -73,8 +73,8 @@ enum LoadTheme {
 
     static func topSpecular(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color.white.opacity(0.16)
-            : Color.white.opacity(0.88)
+            ? Color.white.opacity(0.15)
+            : Color.white.opacity(0.95)
     }
 
     static func selectionFill(_ scheme: ColorScheme) -> Color {
@@ -103,6 +103,7 @@ enum LoadTheme {
 }
 
 /// Subtle ambient surface that extends behind the floating macOS 26 Liquid Glass sidebar & toolbar.
+/// Rasterized with `drawingGroup()` so scrolling composites a single cached Metal texture at 120Hz.
 struct AmbientCanvasBackdrop: View {
     @Environment(\.colorScheme) private var scheme
     var isWarning: Bool = false
@@ -118,7 +119,7 @@ struct AmbientCanvasBackdrop: View {
             // Soft top-right specular bloom so the floating Liquid Glass toolbar & controls refract live light
             RadialGradient(
                 colors: [
-                    accentColor.opacity(scheme == .dark ? 0.16 : 0.115),
+                    accentColor.opacity(scheme == .dark ? 0.15 : 0.105),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.86, y: 0.06),
@@ -129,7 +130,7 @@ struct AmbientCanvasBackdrop: View {
             // Secondary cool steel-blue wash near sidebar edge for gentle floating sidebar refraction
             RadialGradient(
                 colors: [
-                    LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.11 : 0.085),
+                    LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.10 : 0.075),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.08, y: 0.30),
@@ -137,13 +138,15 @@ struct AmbientCanvasBackdrop: View {
                 endRadius: 500
             )
         }
+        .drawingGroup(opaque: true)
         .ignoresSafeArea()
         .backgroundExtensionEffect()
     }
 }
 
-/// Elevated translucent content card following macOS 26 HIG (generous 16pt corners + top specular rim).
-/// Keeps dense numeric telemetry crisp while floating above the ambient backdrop.
+/// Elevated translucent content card following macOS 26 HIG:
+/// Uses a zero-backdrop translucent fill + top specular rim (NEVER `.regularMaterial` inside ScrollViews),
+/// so WindowServer composites scrolling at locked 120Hz ProMotion while floating Liquid Glass chrome refracts above it.
 struct WorkbenchCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let padding: CGFloat
@@ -159,9 +162,7 @@ struct WorkbenchCard<Content: View>: View {
         content
             .padding(padding)
             .background {
-                shape
-                    .fill(.regularMaterial)
-                    .overlay(shape.fill(LoadTheme.cardBackground(scheme)))
+                shape.fill(LoadTheme.cardBackground(scheme))
             }
             .overlay {
                 shape.strokeBorder(
@@ -176,7 +177,12 @@ struct WorkbenchCard<Content: View>: View {
                     lineWidth: 0.85
                 )
             }
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.24 : 0.045), radius: 10, x: 0, y: 3)
+            .shadow(
+                color: Color.black.opacity(scheme == .dark ? 0.16 : 0.035),
+                radius: 3.5,
+                x: 0,
+                y: 1.5
+            )
     }
 }
 

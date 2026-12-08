@@ -295,11 +295,18 @@ struct EnergyAndDevView: View {
                                     .foregroundStyle(.primary)
                                     .frame(width: 78, alignment: .trailing)
 
-                                Button("停止") {
+                                Button {
                                     store.terminateProcess(pid: svc.pid, uid: getuid(), name: svc.name, force: false)
+                                } label: {
+                                    Text("停止")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05)))
+                                        .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.6))
                                 }
-                                .buttonStyle(.glass)
-                                .controlSize(.mini)
+                                .buttonStyle(.plain)
                                 .frame(width: 68, alignment: .trailing)
                             }
                             .padding(.horizontal, 6)

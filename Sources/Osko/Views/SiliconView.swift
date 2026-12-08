@@ -27,67 +27,67 @@ struct SiliconView: View {
 
     private var hardwareBanner: some View {
         let hw = store.liveSnapshot?.hardware
-        return HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.20 : 0.12))
-                    .frame(width: 42, height: 42)
-                Image(systemName: "cpu.fill")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(LoadTheme.userCPU(scheme))
-            }
+        return WorkbenchCard(padding: 14) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.20 : 0.12))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "cpu.fill")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(LoadTheme.userCPU(scheme))
+                }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(hw?.chipName ?? "Apple Silicon")
-                        .font(.system(size: 16, weight: .bold))
-                    if let model = hw?.modelId {
-                        Text(model)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(hw?.chipName ?? "Apple Silicon")
+                            .font(.system(size: 16, weight: .bold))
+                        if let model = hw?.modelId {
+                            Text(model)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        }
+                        if let os = hw?.osVersion {
+                            Text(os)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    if let os = hw?.osVersion {
-                        Text(os)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+
+                    if let hw {
+                        HStack(spacing: 10) {
+                            Text("\(hw.cpuCoresTotal) 核 CPU（\(hw.cpuCoresEfficiency)E + \(hw.cpuCoresPerformance)P）")
+                            Text("·").foregroundStyle(.tertiary)
+                            if hw.gpuCores > 0 {
+                                Text("\(hw.gpuCores) 核 GPU")
+                                Text("·").foregroundStyle(.tertiary)
+                            }
+                            Text("\(MetricFormat.memory(hw.memPhysicalBytes)) 统一内存")
+                            if hw.systemUptimeSecs > 0 {
+                                Text("·").foregroundStyle(.tertiary)
+                                Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
+                            }
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                     }
                 }
 
-                if let hw {
-                    HStack(spacing: 10) {
-                        Text("\(hw.cpuCoresTotal) 核 CPU（\(hw.cpuCoresEfficiency)E + \(hw.cpuCoresPerformance)P）")
-                        Text("·").foregroundStyle(.tertiary)
-                        if hw.gpuCores > 0 {
-                            Text("\(hw.gpuCores) 核 GPU")
-                            Text("·").foregroundStyle(.tertiary)
-                        }
-                        Text("\(MetricFormat.memory(hw.memPhysicalBytes)) 统一内存")
-                        if hw.systemUptimeSecs > 0 {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
-                        }
-                    }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                }
+                Spacer()
+
+                GlassSegmentedControl(
+                    items: MemoryWindowPreset.allCases,
+                    selection: Binding(
+                        get: { store.ioWindow },
+                        set: { store.selectIoWindow($0) }
+                    ),
+                    label: \.label
+                )
             }
-
-            Spacer()
-
-            GlassSegmentedControl(
-                items: MemoryWindowPreset.allCases,
-                selection: Binding(
-                    get: { store.ioWindow },
-                    set: { store.selectIoWindow($0) }
-                ),
-                label: \.label
-            )
         }
-        .padding(14)
-        .nativeGlassCard(cornerRadius: 18)
     }
 
     // MARK: - E-Cluster & P-Cluster Full Per-Core Cockpit

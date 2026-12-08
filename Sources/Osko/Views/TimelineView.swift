@@ -173,26 +173,20 @@ struct TimelineView: View {
     }
 }
 
-/// Synchronized 3-track interactive chart supporting hover crosshair & drag-to-brush range selection.
+/// Synchronized 4-track interactive chart supporting 120Hz hover crosshair & drag-to-brush range selection.
+/// The 4 spline `Canvas` tracks are strictly isolated from `hover` observation so pointer motion never repaints charts.
 struct MultiTrackTimelineCard: View {
     let points: [TimelinePointDTO]
     let incidents: [IncidentDTO]
     let rangePreset: TimeRangePreset
     let brushedRange: ClosedRange<Int64>?
-    @Bindable var hover: ChartHoverState
+    let hover: ChartHoverState
     let onBrushCommit: (ClosedRange<Int64>?) -> Void
-
-    @Environment(\.colorScheme) private var scheme
-
-    private var hoveredPoint: TimelinePointDTO? {
-        guard let idx = hover.hoveredIndex, points.indices.contains(idx) else { return nil }
-        return points[idx]
-    }
 
     var body: some View {
         WorkbenchCard(padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
-                readoutStrip
+                TimelineReadoutBar(points: points, rangePreset: rangePreset, hover: hover)
 
                 if points.count < 2 {
                     VStack(spacing: 6) {
@@ -209,16 +203,56 @@ struct MultiTrackTimelineCard: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 220)
                 } else {
-                    interactiveTracks
+                    ZStack(alignment: .topLeading) {
+                        TimelineTracksCanvasLayer(points: points, incidents: incidents)
+                        TimelineOverlayLayer(
+                            points: points,
+                            brushedRange: brushedRange,
+                            hover: hover,
+                            onBrushCommit: onBrushCommit
+                        )
+                    }
+                    .frame(height: 96 + 82 + 74 + 72 + 30 + 72)
+
                     timeAxisLabels
                 }
             }
         }
     }
 
-    private var readoutStrip: some View {
+    private var timeAxisLabels: some View {
+        let count = 5
+        let firstTs = points.first?.ts ?? 0
+        let lastTs = points.last?.ts ?? firstTs
+        return HStack {
+            ForEach(0..<count, id: \.self) { idx in
+                let frac = Double(idx) / Double(count - 1)
+                let ts = firstTs + Int64(Double(lastTs - firstTs) * frac)
+                Text(rangePreset == .d7 ? MetricFormat.clockMDHM(ts) : MetricFormat.clockHM(ts))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                if idx < count - 1 { Spacer() }
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
+private struct TimelineReadoutBar: View {
+    let points: [TimelinePointDTO]
+    let rangePreset: TimeRangePreset
+    let hover: ChartHoverState
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var hoveredPoint: TimelinePointDTO? {
+        guard let idx = hover.hoveredIndex, points.indices.contains(idx) else { return nil }
+        return points[idx]
+    }
+
+    var body: some View {
         let p = hoveredPoint ?? points.last
-        return HStack(spacing: 14) {
+        HStack(spacing: 14) {
             if let p {
                 Text(rangePreset == .d7 ? MetricFormat.clockMDHM(p.ts) : MetricFormat.clockHMS(p.ts))
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -255,189 +289,128 @@ struct MultiTrackTimelineCard: View {
             Text(value).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
         }
     }
+}
 
-    private var interactiveTracks: some View {
+/// Pure data-driven 4-track Canvas layer — never observes hover state and caches its Metal texture via `drawingGroup()`.
+private struct TimelineTracksCanvasLayer: View {
+    let points: [TimelinePointDTO]
+    let incidents: [IncidentDTO]
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
         let firstTs = points.first?.ts ?? 0
         let lastTs = max(firstTs + 1, points.last?.ts ?? 1)
         let physGiB = max(1.0, Double(points.map(\.memPhysical).max() ?? 1) / 1_073_741_824.0)
         let maxWatts = max(40.0, (points.compactMap(\.powerWatts).max() ?? 40.0) * 1.15)
         let maxIO = max(1_048_576.0, points.map { max($0.diskReadBps + $0.diskWriteBps, $0.netInBps + $0.netOutBps) }.max() ?? 1_048_576.0)
 
-        return GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 10) {
-                    // Track 1: CPU User + System + Incident bands
-                    trackBox(title: "CPU 负载", subtitle: "用户 / 系统 (%)", height: 96) {
-                        Canvas { ctx, size in
-                            drawGrid(ctx: ctx, size: size, labels: ["100%", "50%", "0%"])
-                            drawIncidentBands(ctx: ctx, size: size, firstTs: firstTs, lastTs: lastTs)
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map(\.cpuTotal),
-                                maxVal: 100.0,
-                                color: LoadTheme.userCPU(scheme),
-                                fill: true
-                            )
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map(\.cpuSystem),
-                                maxVal: 100.0,
-                                color: LoadTheme.systemCPU(scheme),
-                                fill: false,
-                                lineWidth: 1.3
-                            )
-                        }
-                    }
-
-                    // Track 2: Memory Used + Compressed + Swap
-                    trackBox(title: "内存与 Swap", subtitle: String(format: "总量 %.0f GiB", physGiB), height: 82) {
-                        Canvas { ctx, size in
-                            drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fG", physGiB), String(format: "%.0fG", physGiB / 2), "0"])
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map { Double($0.memUsed) / 1_073_741_824.0 },
-                                maxVal: physGiB,
-                                color: LoadTheme.memoryApp(scheme),
-                                fill: true
-                            )
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map { Double($0.memCompressed) / 1_073_741_824.0 },
-                                maxVal: physGiB,
-                                color: LoadTheme.memoryCompressed(scheme),
-                                fill: false,
-                                lineWidth: 1.25
-                            )
-                            let swaps = points.map { Double($0.swapUsed) / 1_073_741_824.0 }
-                            if (swaps.max() ?? 0) > 0.05 {
-                                drawSplineSeries(
-                                    ctx: ctx, size: size,
-                                    values: swaps,
-                                    maxVal: physGiB,
-                                    color: LoadTheme.critical(scheme),
-                                    fill: false,
-                                    lineWidth: 1.3,
-                                    dashed: true
-                                )
-                            }
-                        }
-                    }
-
-                    // Track 3: Power Watts & CPU Die Temp °C
-                    trackBox(title: "功耗与温度", subtitle: String(format: "功耗上限 %.0f W · 温度 0–100°C", maxWatts), height: 74) {
-                        Canvas { ctx, size in
-                            drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fW", maxWatts), String(format: "%.0fW", maxWatts / 2), "0"])
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map { $0.powerWatts ?? 0 },
-                                maxVal: maxWatts,
-                                color: LoadTheme.systemCPU(scheme),
-                                fill: true
-                            )
-                            let temps = points.map { ($0.cpuTempC ?? 0) / 100.0 * maxWatts }
-                            if (temps.max() ?? 0) > 1.0 {
-                                drawSplineSeries(
-                                    ctx: ctx, size: size,
-                                    values: temps,
-                                    maxVal: maxWatts,
-                                    color: LoadTheme.critical(scheme),
-                                    fill: false,
-                                    lineWidth: 1.35
-                                )
-                            }
-                        }
-                    }
-
-                    // Track 4: Disk & Network Throughput
-                    trackBox(title: "磁盘与网络", subtitle: "磁盘 / 网络 · 峰值 \(MetricFormat.rate(maxIO))", height: 72) {
-                        Canvas { ctx, size in
-                            drawGrid(ctx: ctx, size: size, labels: [MetricFormat.rate(maxIO), MetricFormat.rate(maxIO / 2), "0"])
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map { $0.diskReadBps + $0.diskWriteBps },
-                                maxVal: maxIO,
-                                color: LoadTheme.userCPU(scheme),
-                                fill: true
-                            )
-                            drawSplineSeries(
-                                ctx: ctx, size: size,
-                                values: points.map { $0.netInBps + $0.netOutBps },
-                                maxVal: maxIO,
-                                color: LoadTheme.memoryApp(scheme),
-                                fill: false,
-                                lineWidth: 1.35
-                            )
-                        }
-                    }
+        VStack(spacing: 10) {
+            // Track 1: CPU User + System + Incident bands
+            trackBox(title: "CPU 负载", subtitle: "用户 / 系统 (%)", height: 96) {
+                Canvas { ctx, size in
+                    drawGrid(ctx: ctx, size: size, labels: ["100%", "50%", "0%"])
+                    drawIncidentBands(ctx: ctx, size: size, firstTs: firstTs, lastTs: lastTs)
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map(\.cpuTotal),
+                        maxVal: 100.0,
+                        color: LoadTheme.userCPU(scheme),
+                        fill: true
+                    )
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map(\.cpuSystem),
+                        maxVal: 100.0,
+                        color: LoadTheme.systemCPU(scheme),
+                        fill: false,
+                        lineWidth: 1.3
+                    )
                 }
+            }
 
-                // Brushed Selection Band (committed or active drag)
-                if let band = activeSelectionFractions(firstTs: firstTs, lastTs: lastTs) {
-                    let x0 = width * CGFloat(band.lowerBound)
-                    let w = max(2, width * CGFloat(band.upperBound - band.lowerBound))
-                    Rectangle()
-                        .fill(LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.16 : 0.12))
-                        .overlay(
-                            HStack {
-                                Rectangle().fill(LoadTheme.memoryApp(scheme).opacity(0.65)).frame(width: 1.25)
-                                Spacer()
-                                Rectangle().fill(LoadTheme.memoryApp(scheme).opacity(0.65)).frame(width: 1.25)
-                            }
+            // Track 2: Memory Used + Compressed + Swap
+            trackBox(title: "内存与 Swap", subtitle: String(format: "总量 %.0f GiB", physGiB), height: 82) {
+                Canvas { ctx, size in
+                    drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fG", physGiB), String(format: "%.0fG", physGiB / 2), "0"])
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map { Double($0.memUsed) / 1_073_741_824.0 },
+                        maxVal: physGiB,
+                        color: LoadTheme.memoryApp(scheme),
+                        fill: true
+                    )
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map { Double($0.memCompressed) / 1_073_741_824.0 },
+                        maxVal: physGiB,
+                        color: LoadTheme.memoryCompressed(scheme),
+                        fill: false,
+                        lineWidth: 1.25
+                    )
+                    let swaps = points.map { Double($0.swapUsed) / 1_073_741_824.0 }
+                    if (swaps.max() ?? 0) > 0.05 {
+                        drawSplineSeries(
+                            ctx: ctx, size: size,
+                            values: swaps,
+                            maxVal: physGiB,
+                            color: LoadTheme.critical(scheme),
+                            fill: false,
+                            lineWidth: 1.3,
+                            dashed: true
                         )
-                        .frame(width: w, height: geo.size.height)
-                        .offset(x: x0)
-                        .allowsHitTesting(false)
+                    }
                 }
+            }
 
-                // Synchronized Hover Crosshair
-                if let idx = hover.hoveredIndex, points.count > 1 {
-                    let x = width * CGFloat(idx) / CGFloat(points.count - 1)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.35))
-                        .frame(width: 1, height: geo.size.height)
-                        .offset(x: x)
-                        .allowsHitTesting(false)
+            // Track 3: Power Watts & CPU Die Temp °C
+            trackBox(title: "功耗与温度", subtitle: String(format: "功耗上限 %.0f W · 温度 0–100°C", maxWatts), height: 74) {
+                Canvas { ctx, size in
+                    drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fW", maxWatts), String(format: "%.0fW", maxWatts / 2), "0"])
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map { $0.powerWatts ?? 0 },
+                        maxVal: maxWatts,
+                        color: LoadTheme.systemCPU(scheme),
+                        fill: true
+                    )
+                    let temps = points.map { ($0.cpuTempC ?? 0) / 100.0 * maxWatts }
+                    if (temps.max() ?? 0) > 1.0 {
+                        drawSplineSeries(
+                            ctx: ctx, size: size,
+                            values: temps,
+                            maxVal: maxWatts,
+                            color: LoadTheme.critical(scheme),
+                            fill: false,
+                            lineWidth: 1.35
+                        )
+                    }
                 }
             }
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let loc):
-                    let frac = max(0, min(1, Double(loc.x / width)))
-                    hover.hoveredIndex = Int((frac * Double(points.count - 1)).rounded())
-                case .ended:
-                    hover.hoveredIndex = nil
+
+            // Track 4: Disk & Network Throughput
+            trackBox(title: "磁盘与网络", subtitle: "磁盘 / 网络 · 峰值 \(MetricFormat.rate(maxIO))", height: 72) {
+                Canvas { ctx, size in
+                    drawGrid(ctx: ctx, size: size, labels: [MetricFormat.rate(maxIO), MetricFormat.rate(maxIO / 2), "0"])
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map { $0.diskReadBps + $0.diskWriteBps },
+                        maxVal: maxIO,
+                        color: LoadTheme.userCPU(scheme),
+                        fill: true
+                    )
+                    drawSplineSeries(
+                        ctx: ctx, size: size,
+                        values: points.map { $0.netInBps + $0.netOutBps },
+                        maxVal: maxIO,
+                        color: LoadTheme.memoryApp(scheme),
+                        fill: false,
+                        lineWidth: 1.35
+                    )
                 }
             }
-            .gesture(
-                DragGesture(minimumDistance: 6)
-                    .onChanged { val in
-                        let startF = max(0, min(1, Double(val.startLocation.x / width)))
-                        let curF = max(0, min(1, Double(val.location.x / width)))
-                        hover.dragStartFraction = startF
-                        hover.dragCurrentFraction = curF
-                        hover.hoveredIndex = Int((curF * Double(points.count - 1)).rounded())
-                    }
-                    .onEnded { val in
-                        let startF = max(0, min(1, Double(val.startLocation.x / width)))
-                        let endF = max(0, min(1, Double(val.location.x / width)))
-                        hover.dragStartFraction = nil
-                        hover.dragCurrentFraction = nil
-                        let lo = min(startF, endF)
-                        let hi = max(startF, endF)
-                        if hi - lo < 0.015 {
-                            onBrushCommit(nil)
-                        } else {
-                            let span = Double(lastTs - firstTs)
-                            let t0 = firstTs + Int64((lo * span).rounded())
-                            let t1 = firstTs + Int64((hi * span).rounded())
-                            onBrushCommit(t0...max(t0 + 5, t1))
-                        }
-                    }
-            )
         }
-        .frame(height: 96 + 82 + 74 + 72 + 30 + 72)
+        .drawingGroup()
     }
 
     private func trackBox<Content: View>(
@@ -468,35 +441,6 @@ struct MultiTrackTimelineCard: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-    }
-
-    private func activeSelectionFractions(firstTs: Int64, lastTs: Int64) -> ClosedRange<Double>? {
-        if let s = hover.dragStartFraction, let c = hover.dragCurrentFraction {
-            return min(s, c)...max(s, c)
-        }
-        guard let b = brushedRange else { return nil }
-        let span = max(1.0, Double(lastTs - firstTs))
-        let lo = max(0.0, min(1.0, Double(b.lowerBound - firstTs) / span))
-        let hi = max(0.0, min(1.0, Double(b.upperBound - firstTs) / span))
-        guard hi > lo else { return nil }
-        return lo...hi
-    }
-
-    private var timeAxisLabels: some View {
-        let count = 5
-        let firstTs = points.first?.ts ?? 0
-        let lastTs = points.last?.ts ?? firstTs
-        return HStack {
-            ForEach(0..<count, id: \.self) { idx in
-                let frac = Double(idx) / Double(count - 1)
-                let ts = firstTs + Int64(Double(lastTs - firstTs) * frac)
-                Text(rangePreset == .d7 ? MetricFormat.clockMDHM(ts) : MetricFormat.clockHM(ts))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                if idx < count - 1 { Spacer() }
-            }
-        }
-        .padding(.top, 2)
     }
 
     private func drawGrid(ctx: GraphicsContext, size: CGSize, labels: [String]) {
@@ -571,5 +515,106 @@ struct MultiTrackTimelineCard: View {
             ? StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [5, 3])
             : StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
         ctx.stroke(line, with: .color(color), style: style)
+    }
+}
+
+/// Ultra-lightweight pointer overlay (only draws crosshair + brush rectangle at 120Hz).
+private struct TimelineOverlayLayer: View {
+    let points: [TimelinePointDTO]
+    let brushedRange: ClosedRange<Int64>?
+    let hover: ChartHoverState
+    let onBrushCommit: (ClosedRange<Int64>?) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let firstTs = points.first?.ts ?? 0
+        let lastTs = max(firstTs + 1, points.last?.ts ?? 1)
+
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            ZStack(alignment: .topLeading) {
+                Color.clear
+
+                if let band = activeSelectionFractions(firstTs: firstTs, lastTs: lastTs) {
+                    let x0 = width * CGFloat(band.lowerBound)
+                    let w = max(2, width * CGFloat(band.upperBound - band.lowerBound))
+                    Rectangle()
+                        .fill(LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.16 : 0.12))
+                        .overlay(
+                            HStack {
+                                Rectangle().fill(LoadTheme.memoryApp(scheme).opacity(0.65)).frame(width: 1.25)
+                                Spacer()
+                                Rectangle().fill(LoadTheme.memoryApp(scheme).opacity(0.65)).frame(width: 1.25)
+                            }
+                        )
+                        .frame(width: w, height: geo.size.height)
+                        .offset(x: x0)
+                        .allowsHitTesting(false)
+                }
+
+                if let idx = hover.hoveredIndex, points.count > 1 {
+                    let x = width * CGFloat(idx) / CGFloat(points.count - 1)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.35))
+                        .frame(width: 1, height: geo.size.height)
+                        .offset(x: x)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let loc):
+                    let frac = max(0, min(1, Double(loc.x / width)))
+                    let nextIdx = Int((frac * Double(points.count - 1)).rounded())
+                    if hover.hoveredIndex != nextIdx {
+                        hover.hoveredIndex = nextIdx
+                    }
+                case .ended:
+                    if hover.hoveredIndex != nil {
+                        hover.hoveredIndex = nil
+                    }
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { val in
+                        let startF = max(0, min(1, Double(val.startLocation.x / width)))
+                        let curF = max(0, min(1, Double(val.location.x / width)))
+                        hover.dragStartFraction = startF
+                        hover.dragCurrentFraction = curF
+                        hover.hoveredIndex = Int((curF * Double(points.count - 1)).rounded())
+                    }
+                    .onEnded { val in
+                        let startF = max(0, min(1, Double(val.startLocation.x / width)))
+                        let endF = max(0, min(1, Double(val.location.x / width)))
+                        hover.dragStartFraction = nil
+                        hover.dragCurrentFraction = nil
+                        let lo = min(startF, endF)
+                        let hi = max(startF, endF)
+                        if hi - lo < 0.015 {
+                            onBrushCommit(nil)
+                        } else {
+                            let span = Double(lastTs - firstTs)
+                            let t0 = firstTs + Int64((lo * span).rounded())
+                            let t1 = firstTs + Int64((hi * span).rounded())
+                            onBrushCommit(t0...max(t0 + 5, t1))
+                        }
+                    }
+            )
+        }
+    }
+
+    private func activeSelectionFractions(firstTs: Int64, lastTs: Int64) -> ClosedRange<Double>? {
+        if let s = hover.dragStartFraction, let c = hover.dragCurrentFraction {
+            return min(s, c)...max(s, c)
+        }
+        guard let b = brushedRange else { return nil }
+        let span = max(1.0, Double(lastTs - firstTs))
+        let lo = max(0.0, min(1.0, Double(b.lowerBound - firstTs) / span))
+        let hi = max(0.0, min(1.0, Double(b.upperBound - firstTs) / span))
+        guard hi > lo else { return nil }
+        return lo...hi
     }
 }
