@@ -13,7 +13,11 @@ struct WorkbenchShellView: View {
                 .frame(minWidth: 740, maxWidth: .infinity, maxHeight: .infinity)
                 .navigationTitle(store.selectedSection.title)
                 .toolbar {
-                    telemetryToolbarItem
+                    ToolbarItem(placement: .automatic) {
+                        telemetryStrip
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+
                     ToolbarItem(placement: .automatic) {
                         Button {
                             Task {
@@ -47,26 +51,6 @@ struct WorkbenchShellView: View {
         .animation(.easeOut(duration: 0.2), value: store.actionBanner?.message)
         .onAppear { store.start() }
         .onDisappear { store.stop() }
-    }
-
-    @ToolbarContentBuilder
-    private var telemetryToolbarItem: some ToolbarContent {
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            ToolbarItem(placement: .automatic) {
-                telemetryStrip
-            }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .automatic) {
-                telemetryStrip
-            }
-        }
-        #else
-        ToolbarItem(placement: .automatic) {
-            telemetryStrip
-        }
-        #endif
     }
 
     @ViewBuilder

@@ -12,11 +12,9 @@ cd "$project/daemon"
 cargo build --release
 rust_bin="$project/daemon/target/release"
 
-# 2. Build SwiftUI client (release, linked against host macOS SDK so native Liquid Glass & split-view chrome align properly)
+# 2. Build SwiftUI client (release)
 cd "$project"
-sdk_ver="$(xcrun --show-sdk-version)"
-swift build -c release \
-    -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$sdk_ver"
+swift build -c release
 swift_bin="$(swift build -c release --show-bin-path)"
 
 # 3. Assemble self-contained Osko.app with embedded helpers

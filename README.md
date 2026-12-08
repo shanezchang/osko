@@ -1,6 +1,6 @@
 # Osko
 
-面向 macOS（Apple Silicon）的持续后台采集、硬件遥测与历史负载诊断工具。
+面向 macOS 26+（Apple Silicon）的持续后台采集、硬件遥测与历史负载诊断工具。
 
 Osko 采用 **Rust 常驻后台服务 (`oskod`) + 三层 SQLite WAL 历史库 + macOS 原生 SwiftUI 客户端 (`Osko.app`) + 终端 CLI (`osko`)** 分离架构：
 
