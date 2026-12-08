@@ -17,10 +17,32 @@ struct SiliconView: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .padding(.top, 6)
         }
         .softTopScrollEdge()
-        .background(LoadTheme.canvasBackground(scheme))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                GlassSegmentedControl(
+                    items: MemoryWindowPreset.allCases,
+                    selection: Binding(
+                        get: { store.ioWindow },
+                        set: { store.selectIoWindow($0) }
+                    ),
+                    label: \.label
+                )
+                Spacer()
+                if let hw = store.liveSnapshot?.hardware, hw.systemUptimeSecs > 0 {
+                    Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+        }
     }
 
     // MARK: - Hardware Identity Header
@@ -77,15 +99,6 @@ struct SiliconView: View {
                 }
 
                 Spacer()
-
-                GlassSegmentedControl(
-                    items: MemoryWindowPreset.allCases,
-                    selection: Binding(
-                        get: { store.ioWindow },
-                        set: { store.selectIoWindow($0) }
-                    ),
-                    label: \.label
-                )
             }
         }
     }

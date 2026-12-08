@@ -102,51 +102,41 @@ enum LoadTheme {
     }
 }
 
-/// Subtle ambient surface that extends behind the floating macOS 26 Liquid Glass sidebar & toolbar.
-/// Rasterized with `drawingGroup()` so scrolling composites a single cached Metal texture at 120Hz.
+/// Subtle, zero-IOSurface ambient surface behind detail content.
+/// Avoids `.drawingGroup()` and `.backgroundExtensionEffect()` full-window mirror passes so scrolling stays locked at 120Hz.
 struct AmbientCanvasBackdrop: View {
     @Environment(\.colorScheme) private var scheme
-    var isWarning: Bool = false
-
-    private var accentColor: Color {
-        isWarning ? LoadTheme.systemCPU(scheme) : LoadTheme.userCPU(scheme)
-    }
 
     var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
 
-            // Soft top-right specular bloom so the floating Liquid Glass toolbar & controls refract live light
             RadialGradient(
                 colors: [
-                    accentColor.opacity(scheme == .dark ? 0.15 : 0.105),
+                    LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.11 : 0.065),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.86, y: 0.06),
                 startRadius: 20,
-                endRadius: 560
+                endRadius: 520
             )
 
-            // Secondary cool steel-blue wash near sidebar edge for gentle floating sidebar refraction
             RadialGradient(
                 colors: [
-                    LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.10 : 0.075),
+                    LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.08 : 0.05),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.08, y: 0.30),
+                center: UnitPoint(x: 0.08, y: 0.28),
                 startRadius: 10,
-                endRadius: 500
+                endRadius: 460
             )
         }
-        .drawingGroup(opaque: true)
         .ignoresSafeArea()
-        .backgroundExtensionEffect()
     }
 }
 
-/// Elevated translucent content card following macOS 26 HIG:
-/// Uses a zero-backdrop translucent fill + top specular rim (NEVER `.regularMaterial` inside ScrollViews),
-/// so WindowServer composites scrolling at locked 120Hz ProMotion while floating Liquid Glass chrome refracts above it.
+/// Elevated macOS 26 card with analytical shape shadow strictly on the background `RoundedRectangle`
+/// (NEVER `.shadow()` on the compound card container — avoids CoreAnimation offscreen alpha compositing passes!).
 struct WorkbenchCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let padding: CGFloat
@@ -162,7 +152,14 @@ struct WorkbenchCard<Content: View>: View {
         content
             .padding(padding)
             .background {
-                shape.fill(LoadTheme.cardBackground(scheme))
+                shape
+                    .fill(LoadTheme.cardBackground(scheme))
+                    .shadow(
+                        color: Color.black.opacity(scheme == .dark ? 0.18 : 0.04),
+                        radius: 4,
+                        x: 0,
+                        y: 1.5
+                    )
             }
             .overlay {
                 shape.strokeBorder(
@@ -177,12 +174,6 @@ struct WorkbenchCard<Content: View>: View {
                     lineWidth: 0.85
                 )
             }
-            .shadow(
-                color: Color.black.opacity(scheme == .dark ? 0.16 : 0.035),
-                radius: 3.5,
-                x: 0,
-                y: 1.5
-            )
     }
 }
 
@@ -233,7 +224,22 @@ struct GlassSegmentedControl<Item: Hashable & Identifiable>: View {
     }
 }
 
-/// Real macOS 26 Liquid Glass status badge capsule.
+/// Lightweight non-glass status pill safe for use inside scrolling content cards.
+struct SubtleStatusPill: View {
+    let text: String
+    var tint: Color = .secondary
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(tint.opacity(0.12)))
+    }
+}
+
+/// Real macOS 26 Liquid Glass status badge capsule — use ONLY in pinned non-scrolling bars.
 struct GlassStatusPill: View {
     let text: String
     var icon: String? = nil
@@ -466,7 +472,7 @@ struct AppIconView: View, Equatable {
             if let bundlePath {
                 Image(nsImage: cachedIcon(for: bundlePath))
                     .resizable()
-                    .interpolation(.high)
+                    .interpolation(.medium)
             } else {
                 Image(systemName: category == "system" ? "cpu" : "terminal")
                     .font(.system(size: size * 0.52, weight: .medium))
@@ -520,12 +526,19 @@ struct MicroMetricBar: View {
 }
 
 /// Smooth miniature sparkline using Fritsch-Carlson MonotoneSpline.
-struct MiniSparkline: View {
+struct MiniSparkline: View, Equatable {
     let values: [Double]
     let minVal: Double?
     let maxVal: Double?
     let color: Color
     let filled: Bool
+
+    nonisolated static func == (lhs: MiniSparkline, rhs: MiniSparkline) -> Bool {
+        lhs.values == rhs.values
+            && lhs.minVal == rhs.minVal
+            && lhs.maxVal == rhs.maxVal
+            && lhs.filled == rhs.filled
+    }
 
     init(values: [Double], minVal: Double? = nil, maxVal: Double? = nil, color: Color, filled: Bool = true) {
         self.values = values

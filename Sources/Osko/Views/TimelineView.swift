@@ -7,7 +7,6 @@ struct TimelineView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                headerControls
                 MultiTrackTimelineCard(
                     points: store.timelinePoints,
                     incidents: store.timelineIncidents,
@@ -20,10 +19,17 @@ struct TimelineView: View {
                 )
                 rangeAttributionCard
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .padding(.top, 6)
         }
         .softTopScrollEdge()
-        .background(LoadTheme.canvasBackground(scheme))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            headerControls
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+        }
     }
 
     private var headerControls: some View {
@@ -84,11 +90,22 @@ struct TimelineView: View {
                     Label(titleText, systemImage: "chart.bar.doc.horizontal")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    GlassSegmentedControl(
-                        items: RangeSortKey.allCases,
-                        selection: $store.rangeSort,
-                        label: \.label
-                    )
+                    HStack(spacing: 3) {
+                        ForEach(RangeSortKey.allCases) { key in
+                            let active = store.rangeSort == key
+                            Button {
+                                store.rangeSort = key
+                            } label: {
+                                Text(key.label)
+                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? .primary : .secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
 
                 if apps.isEmpty {

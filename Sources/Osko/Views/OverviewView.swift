@@ -10,18 +10,16 @@ struct OverviewView: View {
                 hardwareIdentityStrip
                 verdictBanner
 
-                // 2x2 Subsystem Cards
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 12),
-                        GridItem(.flexible(), spacing: 12)
-                    ],
-                    spacing: 12
-                ) {
-                    cpuCard
-                    memoryCard
-                    powerCard
-                    ioAndGpuCard
+                // 2x2 Subsystem Cards (static layout — avoids LazyVGrid scroll relayout jitter)
+                VStack(spacing: 12) {
+                    HStack(alignment: .top, spacing: 12) {
+                        cpuCard.frame(maxWidth: .infinity)
+                        memoryCard.frame(maxWidth: .infinity)
+                    }
+                    HStack(alignment: .top, spacing: 12) {
+                        powerCard.frame(maxWidth: .infinity)
+                        ioAndGpuCard.frame(maxWidth: .infinity)
+                    }
                 }
 
                 // Bottom 2-column Diagnostic Split: Incidents + Top Consumers | Memory Growth
@@ -166,23 +164,40 @@ struct OverviewView: View {
                             }
                             Text(store.daemonLaunching ? "启动中…" : "启动后台采集")
                         }
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(LoadTheme.userCPU(scheme)))
                     }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.regular)
+                    .buttonStyle(.plain)
                     .disabled(store.daemonLaunching)
                 } else if let inc = verdict.latestIncident {
-                    Button("查看时段") {
+                    Button {
                         store.jumpToIncident(inc)
+                    } label: {
+                        Text("查看时段")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)))
+                            .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.7))
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 } else {
-                    Button("时间轴") {
+                    Button {
                         store.selectSection(.timeline)
+                    } label: {
+                        Text("时间轴")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)))
+                            .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.7))
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
             }
         }

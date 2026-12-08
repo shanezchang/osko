@@ -39,29 +39,47 @@ struct DaemonStatusView: View {
                     }
                     Spacer()
 
-                    GlassEffectContainer(spacing: 8) {
-                        HStack(spacing: 8) {
-                            if !store.daemonConnected || !DaemonManager.isLaunchAgentInstalled {
-                                Button {
-                                    store.installAndStartDaemon()
-                                } label: {
-                                    Text(store.daemonLaunching ? "启动中…" : "安装并启动自启服务")
-                                }
-                                .buttonStyle(.glassProminent)
-                                .disabled(store.daemonLaunching)
+                    HStack(spacing: 8) {
+                        if !store.daemonConnected || !DaemonManager.isLaunchAgentInstalled {
+                            Button {
+                                store.installAndStartDaemon()
+                            } label: {
+                                Text(store.daemonLaunching ? "启动中…" : "安装并启动自启服务")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(LoadTheme.userCPU(scheme)))
                             }
-                            if store.daemonConnected {
-                                Button("重启服务") {
-                                    store.restartDaemon()
-                                }
-                                .buttonStyle(.glass)
-                                .disabled(store.daemonLaunching)
+                            .buttonStyle(.plain)
+                            .disabled(store.daemonLaunching)
+                        }
+                        if store.daemonConnected {
+                            Button {
+                                store.restartDaemon()
+                            } label: {
+                                Text("重启服务")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)))
+                                    .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.daemonLaunching)
 
-                                Button("停止服务", role: .destructive) {
-                                    store.stopDaemon()
-                                }
-                                .buttonStyle(.glass)
+                            Button {
+                                store.stopDaemon()
+                            } label: {
+                                Text("停止服务")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(LoadTheme.critical(scheme))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(LoadTheme.critical(scheme).opacity(0.11)))
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -90,11 +108,18 @@ struct DaemonStatusView: View {
                     Label("历史数据", systemImage: "cylinder.split.1x2")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    Button("打开数据目录") {
+                    Button {
                         ProcessActions.revealInFinder(path: OskoPaths.dataDirectory.path)
+                    } label: {
+                        Text("打开数据目录")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.06)))
+                            .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.7))
                     }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {

@@ -111,15 +111,17 @@ struct ProcessesView: View {
                         HStack {
                             Spacer()
                             Button {
-                                withAnimation(.snappy(duration: 0.25)) {
-                                    store.showAllProcesses.toggle()
-                                }
+                                store.showAllProcesses.toggle()
                             } label: {
                                 Text(store.showAllProcesses ? "仅显示前 20 项" : "显示全部 \(totalCount) 项")
                                     .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05)))
+                                    .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.7))
                             }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
                             Spacer()
                         }
                         .padding(.vertical, 12)
@@ -252,29 +254,73 @@ struct ProcessInspectorPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header
-            HStack(spacing: 10) {
-                AppIconView(bundlePath: group.bundlePath, category: group.category, size: 34)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(group.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                    Text("\(group.categoryLabel) · \(group.processCount) 个进程 · \(group.attributionLabel)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            // Pinned Header & Liquid Glass Action Bar (outside ScrollView for 120Hz scrolling)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    AppIconView(bundlePath: group.bundlePath, category: group.category, size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                        Text("\(group.categoryLabel) · \(group.processCount) 个进程 · \(group.attributionLabel)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        store.selectGroup(nil)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
                 }
-                Spacer()
-                Button {
-                    store.selectGroup(nil)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.primary.opacity(0.06)))
+
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if group.canTerminate {
+                            Button("安全退出") {
+                                store.terminateGroup(group, force: false)
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+
+                            Button("强制结束", role: .destructive) {
+                                confirmForceKillGroup = true
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        }
+
+                        if let path = group.bundlePath ?? group.processes.first?.path {
+                            Button {
+                                ProcessActions.revealInFinder(path: path)
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .help("在 Finder 中显示")
+                        }
+
+                        Button {
+                            let text = ProcessActions.diagnosticReport(for: group, cmdlines: store.inspectedCmdlines)
+                            ProcessActions.copyToPasteboard(text)
+                            store.showToast("已复制「\(group.name)」摘要", isError: false)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .help("复制进程摘要")
+
+                        Spacer(minLength: 0)
+                    }
                 }
-                .buttonStyle(.plain)
             }
             .padding(14)
 
@@ -282,54 +328,15 @@ struct ProcessInspectorPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Key metrics grid
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        inspectorStat("CPU 30s", MetricFormat.percent(group.cpu30s), LoadTheme.userCPU(scheme))
-                        inspectorStat("内存", MetricFormat.memory(group.memBytes, approximate: group.hasRss && group.footprintBytes == nil), LoadTheme.memoryApp(scheme))
-                        inspectorStat("后台唤醒", String(format: "%.0f /s", group.wakeupsPerSec), LoadTheme.systemCPU(scheme))
-                        inspectorStat("磁盘 I/O", MetricFormat.rate(group.diskTotalBps), .secondary)
-                    }
-
-                    // Actions
-                    GlassEffectContainer(spacing: 8) {
+                    // Key metrics grid (static 2x2)
+                    VStack(spacing: 8) {
                         HStack(spacing: 8) {
-                            if group.canTerminate {
-                                Button("安全退出") {
-                                    store.terminateGroup(group, force: false)
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-
-                                Button("强制结束", role: .destructive) {
-                                    confirmForceKillGroup = true
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-                            }
-
-                            if let path = group.bundlePath ?? group.processes.first?.path {
-                                Button {
-                                    ProcessActions.revealInFinder(path: path)
-                                } label: {
-                                    Image(systemName: "folder")
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-                                .help("在 Finder 中显示")
-                            }
-
-                            Button {
-                                let text = ProcessActions.diagnosticReport(for: group, cmdlines: store.inspectedCmdlines)
-                                ProcessActions.copyToPasteboard(text)
-                                store.showToast("已复制「\(group.name)」摘要", isError: false)
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
-                            .help("复制进程摘要")
-
-                            Spacer(minLength: 0)
+                            inspectorStat("CPU 30s", MetricFormat.percent(group.cpu30s), LoadTheme.userCPU(scheme))
+                            inspectorStat("内存", MetricFormat.memory(group.memBytes, approximate: group.hasRss && group.footprintBytes == nil), LoadTheme.memoryApp(scheme))
+                        }
+                        HStack(spacing: 8) {
+                            inspectorStat("后台唤醒", String(format: "%.0f /s", group.wakeupsPerSec), LoadTheme.systemCPU(scheme))
+                            inspectorStat("磁盘 I/O", MetricFormat.rate(group.diskTotalBps), .secondary)
                         }
                     }
 

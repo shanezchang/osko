@@ -7,14 +7,20 @@ struct StorageNetView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                windowHeader
                 storageSectionCard
                 networkSectionCard
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .padding(.top, 6)
         }
         .softTopScrollEdge()
-        .background(LoadTheme.canvasBackground(scheme))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            windowHeader
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+        }
     }
 
     private var windowHeader: some View {
@@ -68,10 +74,9 @@ struct StorageNetView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if let smart = hw?.diskSmartStatus {
-                            GlassStatusPill(
+                            SubtleStatusPill(
                                 text: "SMART \(smart)",
-                                tint: LoadTheme.userCPU(scheme),
-                                foreground: LoadTheme.userCPU(scheme)
+                                tint: LoadTheme.userCPU(scheme)
                             )
                         }
                     }
@@ -195,10 +200,9 @@ struct StorageNetView: View {
                     }
                     Spacer()
                     if host?.netVpnActive == true {
-                        GlassStatusPill(
+                        SubtleStatusPill(
                             text: "隧道活跃",
-                            tint: LoadTheme.memoryApp(scheme),
-                            foreground: LoadTheme.memoryApp(scheme)
+                            tint: LoadTheme.memoryApp(scheme)
                         )
                     }
                 }

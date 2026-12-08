@@ -48,10 +48,9 @@ struct EnergyAndDevView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     if let aw = hw?.adapterWatts {
-                        GlassStatusPill(
+                        SubtleStatusPill(
                             text: "\(aw)W 适配器",
-                            tint: LoadTheme.userCPU(scheme),
-                            foreground: LoadTheme.userCPU(scheme)
+                            tint: LoadTheme.userCPU(scheme)
                         )
                     }
                 }
@@ -185,27 +184,21 @@ struct EnergyAndDevView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     ScrollView(.horizontal, showsIndicators: false) {
-                        GlassEffectContainer(spacing: 4) {
-                            HStack(spacing: 4) {
-                                ForEach(runtimeFilters, id: \.id) { f in
-                                    let active = store.devRuntimeFilter == f.id
-                                    Button {
-                                        withAnimation(.snappy(duration: 0.22)) {
-                                            store.devRuntimeFilter = f.id
-                                        }
-                                    } label: {
-                                        Text(f.label)
-                                            .font(.system(size: 11, weight: active ? .semibold : .regular))
-                                            .foregroundStyle(active ? .primary : .secondary)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 4)
-                                            .contentShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .glassEffect(active ? .regular.interactive() : .identity, in: Capsule())
+                        HStack(spacing: 4) {
+                            ForEach(runtimeFilters, id: \.id) { f in
+                                let active = store.devRuntimeFilter == f.id
+                                Button {
+                                    store.devRuntimeFilter = f.id
+                                } label: {
+                                    Text(f.label)
+                                        .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                        .foregroundStyle(active ? .primary : .secondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 3.5)
+                                        .background(Capsule().fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .padding(2)
                         }
                     }
                 }
