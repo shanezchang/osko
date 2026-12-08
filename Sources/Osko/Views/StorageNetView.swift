@@ -19,26 +19,14 @@ struct StorageNetView: View {
 
     private var windowHeader: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 2) {
-                ForEach(MemoryWindowPreset.allCases) { preset in
-                    let active = store.ioWindow == preset
-                    Button {
-                        store.selectIoWindow(preset)
-                    } label: {
-                        Text(preset.label)
-                            .font(.system(size: 12, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? .primary : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(active ? LoadTheme.selectionBorder(scheme) : Color.clear, lineWidth: 0.75))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(LoadTheme.cardBackground(scheme)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75))
+            GlassSegmentedControl(
+                items: MemoryWindowPreset.allCases,
+                selection: Binding(
+                    get: { store.ioWindow },
+                    set: { store.selectIoWindow($0) }
+                ),
+                label: \.label
+            )
 
             Spacer()
 
@@ -80,9 +68,11 @@ struct StorageNetView: View {
                                 .foregroundStyle(.secondary)
                         }
                         if let smart = hw?.diskSmartStatus {
-                            Text("SMART \(smart)")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(LoadTheme.userCPU(scheme))
+                            GlassStatusPill(
+                                text: "SMART \(smart)",
+                                tint: LoadTheme.userCPU(scheme),
+                                foreground: LoadTheme.userCPU(scheme)
+                            )
                         }
                     }
                 }
@@ -205,12 +195,11 @@ struct StorageNetView: View {
                     }
                     Spacer()
                     if host?.netVpnActive == true {
-                        Text("隧道活跃")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(LoadTheme.memoryApp(scheme))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(LoadTheme.memoryApp(scheme).opacity(0.12)))
+                        GlassStatusPill(
+                            text: "隧道活跃",
+                            tint: LoadTheme.memoryApp(scheme),
+                            foreground: LoadTheme.memoryApp(scheme)
+                        )
                     }
                 }
 

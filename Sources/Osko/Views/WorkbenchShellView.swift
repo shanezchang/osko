@@ -7,16 +7,26 @@ struct WorkbenchShellView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
-                .navigationSplitViewColumnWidth(min: 186, ideal: 204, max: 232)
+                .navigationSplitViewColumnWidth(min: 192, ideal: 212, max: 244)
         } detail: {
             detailContent
                 .frame(minWidth: 740, maxWidth: .infinity, maxHeight: .infinity)
+                .background {
+                    AmbientCanvasBackdrop(isWarning: store.healthVerdict.isWarning)
+                }
                 .navigationTitle(store.selectedSection.title)
                 .toolbar {
                     ToolbarItem(placement: .automatic) {
-                        telemetryStrip
+                        Button {
+                            store.selectSection(.silicon)
+                        } label: {
+                            telemetryStrip
+                        }
+                        .buttonStyle(.plain)
+                        .help("查看芯片与温度详情")
                     }
-                    .sharedBackgroundVisibility(.hidden)
+
+                    ToolbarSpacer(.fixed)
 
                     ToolbarItem(placement: .automatic) {
                         Button {
@@ -31,7 +41,6 @@ struct WorkbenchShellView: View {
                     }
                 }
         }
-        .navigationSplitViewStyle(.balanced)
         .overlay(alignment: .bottom) {
             if let toast = store.actionBanner {
                 HStack(spacing: 8) {
@@ -40,15 +49,14 @@ struct WorkbenchShellView: View {
                     Text(toast.message)
                         .font(.system(size: 12.5, weight: .medium))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
                 .nativeGlassCapsule(tint: toast.isError ? LoadTheme.critical(scheme) : LoadTheme.userCPU(scheme))
-                .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
-                .padding(.bottom, 16)
+                .padding(.bottom, 18)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: store.actionBanner?.message)
+        .animation(.snappy(duration: 0.25), value: store.actionBanner?.message)
         .onAppear { store.start() }
         .onDisappear { store.stop() }
     }
@@ -56,10 +64,14 @@ struct WorkbenchShellView: View {
     @ViewBuilder
     private var telemetryStrip: some View {
         if let host = store.liveSnapshot?.host {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme))
+                    .frame(width: 6, height: 6)
                 Text("CPU \(MetricFormat.percent(host.cpuTotal, decimals: 0))")
                 if let ct = host.cpuTempC {
                     Text(String(format: "%.0f°C", ct))
+                        .foregroundStyle(ct >= 80 ? LoadTheme.systemCPU(scheme) : .secondary)
                 }
                 Text("·").foregroundStyle(.tertiary)
                 Text("内存 \(MetricFormat.compactMemory(host.memUsed))")
@@ -69,8 +81,10 @@ struct WorkbenchShellView: View {
                 }
             }
             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
+            .foregroundStyle(.primary.opacity(0.85))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .contentShape(Capsule())
         }
     }
 
@@ -103,63 +117,57 @@ struct WorkbenchShellView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                Divider()
-                // Quiet footer showing persistent daemon pulse
-                Button {
-                    store.selectSection(.daemon)
-                } label: {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme))
-                            .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(store.daemonConnected ? "后台运行中" : "后台未启动")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                            if let d = store.liveSnapshot?.daemon {
-                                Text("\(MetricFormat.memory(d.selfMemBytes)) · \(d.sampleIntervalSecs)s")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text("点击配置后台服务")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                            }
+            // Floating Liquid Glass daemon pulse capsule tucked cleanly into the glass sidebar
+            Button {
+                store.selectSection(.daemon)
+            } label: {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme))
+                        .frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(store.daemonConnected ? "后台运行中" : "后台未启动")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                        if let d = store.liveSnapshot?.daemon {
+                            Text("\(MetricFormat.memory(d.selfMemBytes)) · \(d.sampleIntervalSecs)s")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("点击配置后台服务")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
                         }
-                        Spacer()
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
         }
     }
 
+    @ViewBuilder
     private func sidebarRow(_ section: WorkbenchSection, badge: String?) -> some View {
-        let active = store.selectedSection == section
-        return HStack(spacing: 8) {
-            Image(systemName: section.icon)
-                .font(.system(size: 13, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? .primary : .secondary)
-                .frame(width: 18)
-            Text(section.title)
-                .font(.system(size: 13, weight: active ? .medium : .regular))
-                .foregroundStyle(active ? .primary : .secondary)
-            Spacer()
-            if let badge {
-                Text(badge)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-            }
+        if let badge {
+            Label(section.title, systemImage: section.icon)
+                .badge(badge)
+                .tag(section)
+        } else {
+            Label(section.title, systemImage: section.icon)
+                .tag(section)
         }
-        .tag(section)
     }
 
     @ViewBuilder

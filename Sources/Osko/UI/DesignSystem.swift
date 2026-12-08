@@ -58,15 +58,23 @@ enum LoadTheme {
     }
 
     static func cardBackground(_ scheme: ColorScheme) -> Color {
-        Color(nsColor: .controlBackgroundColor)
+        scheme == .dark
+            ? Color.white.opacity(0.055)
+            : Color.white.opacity(0.76)
     }
 
     static func canvasBackground(_ scheme: ColorScheme) -> Color {
-        Color(nsColor: .windowBackgroundColor)
+        Color.clear
     }
 
     static func hairline(_ scheme: ColorScheme) -> Color {
-        Color.primary.opacity(scheme == .dark ? 0.10 : 0.08)
+        Color.primary.opacity(scheme == .dark ? 0.11 : 0.085)
+    }
+
+    static func topSpecular(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color.white.opacity(0.16)
+            : Color.white.opacity(0.88)
     }
 
     static func selectionFill(_ scheme: ColorScheme) -> Color {
@@ -94,39 +102,171 @@ enum LoadTheme {
     }
 }
 
+/// Subtle ambient surface that extends behind the floating macOS 26 Liquid Glass sidebar & toolbar.
+struct AmbientCanvasBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+    var isWarning: Bool = false
+
+    private var accentColor: Color {
+        isWarning ? LoadTheme.systemCPU(scheme) : LoadTheme.userCPU(scheme)
+    }
+
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+
+            // Soft top-right specular bloom so the floating Liquid Glass toolbar & controls refract live light
+            RadialGradient(
+                colors: [
+                    accentColor.opacity(scheme == .dark ? 0.16 : 0.115),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.86, y: 0.06),
+                startRadius: 20,
+                endRadius: 560
+            )
+
+            // Secondary cool steel-blue wash near sidebar edge for gentle floating sidebar refraction
+            RadialGradient(
+                colors: [
+                    LoadTheme.memoryApp(scheme).opacity(scheme == .dark ? 0.11 : 0.085),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.08, y: 0.30),
+                startRadius: 10,
+                endRadius: 500
+            )
+        }
+        .ignoresSafeArea()
+        .backgroundExtensionEffect()
+    }
+}
+
+/// Elevated translucent content card following macOS 26 HIG (generous 16pt corners + top specular rim).
+/// Keeps dense numeric telemetry crisp while floating above the ambient backdrop.
 struct WorkbenchCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     let padding: CGFloat
     @ViewBuilder let content: Content
 
-    init(padding: CGFloat = 14, @ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = 15, @ViewBuilder content: () -> Content) {
         self.padding = padding
         self.content = content()
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         content
             .padding(padding)
+            .background {
+                shape
+                    .fill(.regularMaterial)
+                    .overlay(shape.fill(LoadTheme.cardBackground(scheme)))
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            LoadTheme.topSpecular(scheme),
+                            LoadTheme.hairline(scheme)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.85
+                )
+            }
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.24 : 0.045), radius: 10, x: 0, y: 3)
+    }
+}
+
+/// Real macOS 26 Liquid Glass morphing segmented control powered by GlassEffectContainer + glassEffectID.
+struct GlassSegmentedControl<Item: Hashable & Identifiable>: View {
+    let items: [Item]
+    @Binding var selection: Item
+    let label: (Item) -> String
+    var tint: Color? = nil
+
+    @Environment(\.colorScheme) private var scheme
+    @Namespace private var glassNS
+
+    var body: some View {
+        GlassEffectContainer(spacing: 2) {
+            HStack(spacing: 2) {
+                ForEach(items) { item in
+                    let active = selection == item
+                    let activeGlass: Glass = {
+                        if let tint {
+                            return .regular.tint(tint.opacity(0.16)).interactive()
+                        }
+                        return .regular.interactive()
+                    }()
+                    Button {
+                        withAnimation(.snappy(duration: 0.24, extraBounce: 0.05)) {
+                            selection = item
+                        }
+                    } label: {
+                        Text(label(item))
+                            .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? .primary : .secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(active ? activeGlass : .identity, in: Capsule())
+                    .glassEffectID(active ? "activeSegment" : "seg-\(String(describing: item.id))", in: glassNS)
+                }
+            }
+            .padding(3)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LoadTheme.cardBackground(scheme))
+                Capsule()
+                    .fill(Color.primary.opacity(scheme == .dark ? 0.10 : 0.055))
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75)
-            )
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.22 : 0.04), radius: 5, x: 0, y: 1.5)
+        }
+    }
+}
+
+/// Real macOS 26 Liquid Glass status badge capsule.
+struct GlassStatusPill: View {
+    let text: String
+    var icon: String? = nil
+    var tint: Color? = nil
+    var foreground: Color = .primary
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .glassEffect(
+            tint.map { .regular.tint($0.opacity(0.18)) } ?? .regular,
+            in: Capsule()
+        )
     }
 }
 
 extension View {
     @ViewBuilder
-    func nativeGlassCapsule(tint: Color? = nil) -> some View {
-        if let tint {
-            self.glassEffect(.regular.tint(tint.opacity(0.18)), in: Capsule())
-        } else {
-            self.glassEffect(.regular, in: Capsule())
-        }
+    func nativeGlassCapsule(tint: Color? = nil, interactive: Bool = false) -> some View {
+        let base: Glass = tint.map { .regular.tint($0.opacity(0.18)) } ?? .regular
+        self.glassEffect(interactive ? base.interactive() : base, in: Capsule())
+    }
+
+    @ViewBuilder
+    func nativeGlassCard(cornerRadius: CGFloat = 16, tint: Color? = nil, interactive: Bool = false) -> some View {
+        let base: Glass = tint.map { .regular.tint($0.opacity(0.14)) } ?? .regular
+        self.glassEffect(
+            interactive ? base.interactive() : base,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
     }
 
     func softTopScrollEdge() -> some View {

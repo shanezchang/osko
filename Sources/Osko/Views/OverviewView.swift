@@ -50,66 +50,67 @@ struct OverviewView: View {
     private var hardwareIdentityStrip: some View {
         let hw = store.liveSnapshot?.hardware
         let host = store.liveSnapshot?.host
-        return WorkbenchCard(padding: 11) {
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(LoadTheme.userCPU(scheme))
-                    Text(hw?.chipName ?? "Apple Silicon")
-                        .font(.system(size: 13, weight: .bold))
-                    if let hw {
-                        Text("\(hw.cpuCoresTotal)核(\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)")
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        if hw.gpuCores > 0 {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("\(hw.gpuCores)核 GPU")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
+        return HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LoadTheme.userCPU(scheme))
+                Text(hw?.chipName ?? "Apple Silicon")
+                    .font(.system(size: 13, weight: .bold))
+                if let hw {
+                    Text("\(hw.cpuCoresTotal)核(\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    if hw.gpuCores > 0 {
                         Text("·").foregroundStyle(.tertiary)
-                        Text(MetricFormat.memory(hw.memPhysicalBytes))
+                        Text("\(hw.gpuCores)核 GPU")
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(.secondary)
-                        if let diskTot = host?.diskTotalBytes, diskTot > 0 {
-                            Text("·").foregroundStyle(.tertiary)
-                            Text("\(MetricFormat.storageDecimal(diskTot)) SSD")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
                     }
-                }
-
-                Spacer(minLength: 8)
-
-                // Live Silicon Thermal & Fan Strip (quiet until elevated)
-                HStack(spacing: 10) {
-                    if let ct = host?.cpuTempC {
-                        tempMiniPill("CPU", ct)
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(MetricFormat.memory(hw.memPhysicalBytes))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    if let diskTot = host?.diskTotalBytes, diskTot > 0 {
+                        Text("·").foregroundStyle(.tertiary)
+                        Text("\(MetricFormat.storageDecimal(diskTot)) SSD")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     }
-                    if let gt = host?.gpuTempC {
-                        tempMiniPill("GPU", gt)
-                    }
-                    if let fans = host?.fans, !fans.isEmpty {
-                        let fanText = fans.map { "\(Int($0.rpm.rounded()))" }.joined(separator: "/")
-                        HStack(spacing: 4) {
-                            Image(systemName: "fanblades.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                            Text("\(fanText) RPM")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Button("芯片详情 ›") {
-                        store.selectSection(.silicon)
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: 11.5))
                 }
             }
+
+            Spacer(minLength: 8)
+
+            // Live Silicon Thermal & Fan Strip (quiet until elevated)
+            HStack(spacing: 10) {
+                if let ct = host?.cpuTempC {
+                    tempMiniPill("CPU", ct)
+                }
+                if let gt = host?.gpuTempC {
+                    tempMiniPill("GPU", gt)
+                }
+                if let fans = host?.fans, !fans.isEmpty {
+                    let fanText = fans.map { "\(Int($0.rpm.rounded()))" }.joined(separator: "/")
+                    HStack(spacing: 4) {
+                        Image(systemName: "fanblades.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text("\(fanText) RPM")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button("芯片详情 ›") {
+                    store.selectSection(.silicon)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 11.5))
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .nativeGlassCard(cornerRadius: 16, interactive: true)
     }
 
     private func tempMiniPill(_ label: String, _ temp: Double) -> some View {
@@ -168,20 +169,20 @@ struct OverviewView: View {
                         }
                         .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .controlSize(.regular)
                     .disabled(store.daemonLaunching)
                 } else if let inc = verdict.latestIncident {
                     Button("查看时段") {
                         store.jumpToIncident(inc)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glass)
                     .controlSize(.small)
                 } else {
                     Button("时间轴") {
                         store.selectSection(.timeline)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glass)
                     .controlSize(.small)
                 }
             }

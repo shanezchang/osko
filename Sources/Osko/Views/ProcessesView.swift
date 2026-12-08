@@ -5,19 +5,19 @@ struct ProcessesView: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 0) {
-            processListPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if let group = store.selectedGroup {
-                Divider()
-                ProcessInspectorPanel(store: store, group: group)
-                    .frame(width: 344)
-                    .frame(maxHeight: .infinity)
-                    .background(LoadTheme.cardBackground(scheme))
+        processListPane
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .inspector(
+                isPresented: Binding(
+                    get: { store.selectedGroup != nil },
+                    set: { if !$0 { store.selectGroup(nil) } }
+                )
+            ) {
+                if let group = store.selectedGroup {
+                    ProcessInspectorPanel(store: store, group: group)
+                        .inspectorColumnWidth(min: 316, ideal: 348, max: 400)
+                }
             }
-        }
-        .background(LoadTheme.canvasBackground(scheme))
     }
 
     private var processListPane: some View {
@@ -27,7 +27,7 @@ struct ProcessesView: View {
         let maxMem = max(UInt64(512 * 1_048_576), groups.map(\.memBytes).max() ?? 1)
 
         return VStack(spacing: 0) {
-            // Controls bar
+            // Floating Liquid Glass controls bar
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -47,32 +47,16 @@ struct ProcessesView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(LoadTheme.cardBackground(scheme)))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75))
-                .frame(maxWidth: 270)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6.5)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .frame(maxWidth: 276)
 
-                // Category filter pills
-                HStack(spacing: 2) {
-                    ForEach(ProcessCategoryFilter.allCases) { cat in
-                        let active = store.categoryFilter == cat
-                        Button {
-                            store.categoryFilter = cat
-                        } label: {
-                            Text(cat.label)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? .primary : .secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(LoadTheme.cardBackground(scheme)))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75))
+                GlassSegmentedControl(
+                    items: ProcessCategoryFilter.allCases,
+                    selection: $store.categoryFilter,
+                    label: \.label
+                )
 
                 Spacer()
 
@@ -86,8 +70,8 @@ struct ProcessesView: View {
                 .pickerStyle(.menu)
                 .frame(width: 116)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
 
             // Column Header
             HStack(spacing: 10) {
@@ -127,17 +111,15 @@ struct ProcessesView: View {
                         HStack {
                             Spacer()
                             Button {
-                                store.showAllProcesses.toggle()
+                                withAnimation(.snappy(duration: 0.25)) {
+                                    store.showAllProcesses.toggle()
+                                }
                             } label: {
                                 Text(store.showAllProcesses ? "仅显示前 20 项" : "显示全部 \(totalCount) 项")
                                     .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 6)
-                                    .background(Capsule().fill(LoadTheme.cardBackground(scheme)))
-                                    .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
                             Spacer()
                         }
                         .padding(.vertical, 12)
@@ -312,44 +294,46 @@ struct ProcessInspectorPanel: View {
                     }
 
                     // Actions
-                    HStack(spacing: 8) {
-                        if group.canTerminate {
-                            Button("安全退出") {
-                                store.terminateGroup(group, force: false)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if group.canTerminate {
+                                Button("安全退出") {
+                                    store.terminateGroup(group, force: false)
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
 
-                            Button("强制结束", role: .destructive) {
-                                confirmForceKillGroup = true
+                                Button("强制结束", role: .destructive) {
+                                    confirmForceKillGroup = true
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
 
-                        if let path = group.bundlePath ?? group.processes.first?.path {
+                            if let path = group.bundlePath ?? group.processes.first?.path {
+                                Button {
+                                    ProcessActions.revealInFinder(path: path)
+                                } label: {
+                                    Image(systemName: "folder")
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                                .help("在 Finder 中显示")
+                            }
+
                             Button {
-                                ProcessActions.revealInFinder(path: path)
+                                let text = ProcessActions.diagnosticReport(for: group, cmdlines: store.inspectedCmdlines)
+                                ProcessActions.copyToPasteboard(text)
+                                store.showToast("已复制「\(group.name)」摘要", isError: false)
                             } label: {
-                                Image(systemName: "folder")
+                                Image(systemName: "doc.on.doc")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.glass)
                             .controlSize(.small)
-                            .help("在 Finder 中显示")
-                        }
+                            .help("复制进程摘要")
 
-                        Button {
-                            let text = ProcessActions.diagnosticReport(for: group, cmdlines: store.inspectedCmdlines)
-                            ProcessActions.copyToPasteboard(text)
-                            store.showToast("已复制「\(group.name)」摘要", isError: false)
-                        } label: {
-                            Image(systemName: "doc.on.doc")
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("复制进程摘要")
-
-                        Spacer(minLength: 0)
                     }
 
                     if !group.listeningPorts.isEmpty {

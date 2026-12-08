@@ -27,78 +27,67 @@ struct SiliconView: View {
 
     private var hardwareBanner: some View {
         let hw = store.liveSnapshot?.hardware
-        return WorkbenchCard(padding: 14) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.18 : 0.11))
-                        .frame(width: 42, height: 42)
-                    Image(systemName: "cpu.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(LoadTheme.userCPU(scheme))
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(hw?.chipName ?? "Apple Silicon")
-                            .font(.system(size: 16, weight: .bold))
-                        if let model = hw?.modelId {
-                            Text(model)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.primary.opacity(0.06)))
-                        }
-                        if let os = hw?.osVersion {
-                            Text(os)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if let hw {
-                        HStack(spacing: 10) {
-                            Text("\(hw.cpuCoresTotal) 核 CPU（\(hw.cpuCoresEfficiency)E + \(hw.cpuCoresPerformance)P）")
-                            Text("·").foregroundStyle(.tertiary)
-                            if hw.gpuCores > 0 {
-                                Text("\(hw.gpuCores) 核 GPU")
-                                Text("·").foregroundStyle(.tertiary)
-                            }
-                            Text("\(MetricFormat.memory(hw.memPhysicalBytes)) 统一内存")
-                            if hw.systemUptimeSecs > 0 {
-                                Text("·").foregroundStyle(.tertiary)
-                                Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
-                            }
-                        }
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    }
-                }
-
-                Spacer()
-
-                // Historical curve window selector for GPU & Temp curves
-                HStack(spacing: 2) {
-                    ForEach(MemoryWindowPreset.allCases) { preset in
-                        let active = store.ioWindow == preset
-                        Button {
-                            store.selectIoWindow(preset)
-                        } label: {
-                            Text(preset.label)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? .primary : .secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(scheme == .dark ? 0.05 : 0.03)))
+        return HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LoadTheme.userCPU(scheme).opacity(scheme == .dark ? 0.20 : 0.12))
+                    .frame(width: 42, height: 42)
+                Image(systemName: "cpu.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(LoadTheme.userCPU(scheme))
             }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(hw?.chipName ?? "Apple Silicon")
+                        .font(.system(size: 16, weight: .bold))
+                    if let model = hw?.modelId {
+                        Text(model)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    }
+                    if let os = hw?.osVersion {
+                        Text(os)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let hw {
+                    HStack(spacing: 10) {
+                        Text("\(hw.cpuCoresTotal) 核 CPU（\(hw.cpuCoresEfficiency)E + \(hw.cpuCoresPerformance)P）")
+                        Text("·").foregroundStyle(.tertiary)
+                        if hw.gpuCores > 0 {
+                            Text("\(hw.gpuCores) 核 GPU")
+                            Text("·").foregroundStyle(.tertiary)
+                        }
+                        Text("\(MetricFormat.memory(hw.memPhysicalBytes)) 统一内存")
+                        if hw.systemUptimeSecs > 0 {
+                            Text("·").foregroundStyle(.tertiary)
+                            Text("已开机 \(MetricFormat.duration(hw.systemUptimeSecs))")
+                        }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer()
+
+            GlassSegmentedControl(
+                items: MemoryWindowPreset.allCases,
+                selection: Binding(
+                    get: { store.ioWindow },
+                    set: { store.selectIoWindow($0) }
+                ),
+                label: \.label
+            )
         }
+        .padding(14)
+        .nativeGlassCard(cornerRadius: 18)
     }
 
     // MARK: - E-Cluster & P-Cluster Full Per-Core Cockpit

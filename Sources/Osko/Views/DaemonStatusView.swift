@@ -39,27 +39,29 @@ struct DaemonStatusView: View {
                     }
                     Spacer()
 
-                    HStack(spacing: 8) {
-                        if !store.daemonConnected || !DaemonManager.isLaunchAgentInstalled {
-                            Button {
-                                store.installAndStartDaemon()
-                            } label: {
-                                Text(store.daemonLaunching ? "启动中…" : "安装并启动自启服务")
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            if !store.daemonConnected || !DaemonManager.isLaunchAgentInstalled {
+                                Button {
+                                    store.installAndStartDaemon()
+                                } label: {
+                                    Text(store.daemonLaunching ? "启动中…" : "安装并启动自启服务")
+                                }
+                                .buttonStyle(.glassProminent)
+                                .disabled(store.daemonLaunching)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(store.daemonLaunching)
-                        }
-                        if store.daemonConnected {
-                            Button("重启服务") {
-                                store.restartDaemon()
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(store.daemonLaunching)
+                            if store.daemonConnected {
+                                Button("重启服务") {
+                                    store.restartDaemon()
+                                }
+                                .buttonStyle(.glass)
+                                .disabled(store.daemonLaunching)
 
-                            Button("停止服务", role: .destructive) {
-                                store.stopDaemon()
+                                Button("停止服务", role: .destructive) {
+                                    store.stopDaemon()
+                                }
+                                .buttonStyle(.glass)
                             }
-                            .buttonStyle(.bordered)
                         }
                     }
                 }
@@ -91,7 +93,7 @@ struct DaemonStatusView: View {
                     Button("打开数据目录") {
                         ProcessActions.revealInFinder(path: OskoPaths.dataDirectory.path)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.glass)
                     .controlSize(.small)
                 }
 

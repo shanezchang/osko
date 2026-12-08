@@ -48,12 +48,11 @@ struct EnergyAndDevView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     if let aw = hw?.adapterWatts {
-                        Text("\(aw)W 适配器")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(LoadTheme.userCPU(scheme))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(LoadTheme.userCPU(scheme).opacity(0.12)))
+                        GlassStatusPill(
+                            text: "\(aw)W 适配器",
+                            tint: LoadTheme.userCPU(scheme),
+                            foreground: LoadTheme.userCPU(scheme)
+                        )
                     }
                 }
 
@@ -186,21 +185,27 @@ struct EnergyAndDevView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(runtimeFilters, id: \.id) { f in
-                                let active = store.devRuntimeFilter == f.id
-                                Button {
-                                    store.devRuntimeFilter = f.id
-                                } label: {
-                                    Text(f.label)
-                                        .font(.system(size: 11, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? .primary : .secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3.5)
-                                        .background(Capsule().fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
+                        GlassEffectContainer(spacing: 4) {
+                            HStack(spacing: 4) {
+                                ForEach(runtimeFilters, id: \.id) { f in
+                                    let active = store.devRuntimeFilter == f.id
+                                    Button {
+                                        withAnimation(.snappy(duration: 0.22)) {
+                                            store.devRuntimeFilter = f.id
+                                        }
+                                    } label: {
+                                        Text(f.label)
+                                            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                            .foregroundStyle(active ? .primary : .secondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .glassEffect(active ? .regular.interactive() : .identity, in: Capsule())
                                 }
-                                .buttonStyle(.plain)
                             }
+                            .padding(2)
                         }
                     }
                 }
@@ -293,7 +298,7 @@ struct EnergyAndDevView: View {
                                 Button("停止") {
                                     store.terminateProcess(pid: svc.pid, uid: getuid(), name: svc.name, force: false)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.glass)
                                 .controlSize(.mini)
                                 .frame(width: 68, alignment: .trailing)
                             }

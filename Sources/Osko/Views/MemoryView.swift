@@ -19,40 +19,24 @@ struct MemoryView: View {
 
     private var headerStrip: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 2) {
-                ForEach(MemoryWindowPreset.allCases) { preset in
-                    let active = store.memoryWindow == preset
-                    Button {
-                        store.selectMemoryWindow(preset)
-                    } label: {
-                        Text(preset.label)
-                            .font(.system(size: 12, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? .primary : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(active ? LoadTheme.selectionFill(scheme) : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(active ? LoadTheme.selectionBorder(scheme) : Color.clear, lineWidth: 0.75)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(LoadTheme.cardBackground(scheme)))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75))
+            GlassSegmentedControl(
+                items: MemoryWindowPreset.allCases,
+                selection: Binding(
+                    get: { store.memoryWindow },
+                    set: { store.selectMemoryWindow($0) }
+                ),
+                label: \.label
+            )
 
             Spacer()
 
             if let h = store.liveSnapshot?.host {
-                HStack(spacing: 14) {
-                    statPill("物理内存", "\(MetricFormat.memory(h.memUsed)) / \(MetricFormat.memory(h.memPhysical))", LoadTheme.memoryApp(scheme))
-                    statPill("已压缩", MetricFormat.memory(h.memCompressed), LoadTheme.memoryCompressed(scheme))
-                    statPill("Swap", MetricFormat.memory(h.swapUsed), h.swapUsed > 128 * 1_048_576 ? LoadTheme.systemCPU(scheme) : .secondary)
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        statPill("内存", "\(MetricFormat.memory(h.memUsed)) / \(MetricFormat.memory(h.memPhysical))", LoadTheme.memoryApp(scheme))
+                        statPill("压缩", MetricFormat.memory(h.memCompressed), LoadTheme.memoryCompressed(scheme))
+                        statPill("Swap", MetricFormat.memory(h.swapUsed), h.swapUsed > 128 * 1_048_576 ? LoadTheme.systemCPU(scheme) : .secondary)
+                    }
                 }
             }
         }
@@ -64,6 +48,9 @@ struct MemoryView: View {
             Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
             Text(val).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .glassEffect(.regular, in: Capsule())
     }
 
     private var compositionAndHistoryCard: some View {

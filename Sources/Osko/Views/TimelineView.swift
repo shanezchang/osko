@@ -28,38 +28,13 @@ struct TimelineView: View {
 
     private var headerControls: some View {
         HStack(spacing: 12) {
-            // Time scale segmented buttons
-            HStack(spacing: 2) {
-                ForEach(TimeRangePreset.allCases) { preset in
-                    let active = store.timelineRange == preset
-                    Button {
-                        store.selectTimelineRange(preset)
-                    } label: {
-                        Text(preset.label)
-                            .font(.system(size: 12, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? .primary : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(active ? LoadTheme.selectionFill(scheme) : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(active ? LoadTheme.selectionBorder(scheme) : Color.clear, lineWidth: 0.75)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(LoadTheme.cardBackground(scheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.75)
+            GlassSegmentedControl(
+                items: TimeRangePreset.allCases,
+                selection: Binding(
+                    get: { store.timelineRange },
+                    set: { store.selectTimelineRange($0) }
+                ),
+                label: \.label
             )
 
             Spacer()
@@ -81,9 +56,9 @@ struct TimelineView: View {
                     .buttonStyle(.plain)
                     .help("清除区间选区")
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(LoadTheme.memoryApp(scheme).opacity(0.12)))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .nativeGlassCapsule(tint: LoadTheme.memoryApp(scheme), interactive: true)
             } else {
                 Text("拖动曲线可框选任意时段")
                     .font(.system(size: 11.5))
@@ -109,24 +84,11 @@ struct TimelineView: View {
                     Label(titleText, systemImage: "chart.bar.doc.horizontal")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    HStack(spacing: 4) {
-                        ForEach(RangeSortKey.allCases) { key in
-                            let active = store.rangeSort == key
-                            Button {
-                                store.rangeSort = key
-                            } label: {
-                                Text(key.label)
-                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
-                                    .foregroundStyle(active ? .primary : .secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule().fill(active ? LoadTheme.selectionFill(scheme) : Color.clear)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    GlassSegmentedControl(
+                        items: RangeSortKey.allCases,
+                        selection: $store.rangeSort,
+                        label: \.label
+                    )
                 }
 
                 if apps.isEmpty {

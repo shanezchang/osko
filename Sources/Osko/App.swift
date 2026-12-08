@@ -15,7 +15,6 @@ struct OskoApp: App {
             WorkbenchShellView(store: store)
                 .frame(minWidth: 960, minHeight: 620)
         }
-        .defaultSize(width: 1200, height: 780)
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .defaultSize(width: 1220, height: 800)
     }
 }
