@@ -81,6 +81,7 @@ public final class WorkbenchStore {
     private var cmdlineTask: Task<Void, Never>?
     private var cmdlineCache: [Int32: String] = [:]
     private let previewMode: Bool
+    @ObservationIgnored private var isMainWindowVisible: Bool = false
 
     public init(
         client: DaemonClient = DaemonClient(),
@@ -92,21 +93,37 @@ public final class WorkbenchStore {
         self.previewMode = previewMode
     }
 
+    public func setMainWindowVisible(_ visible: Bool) {
+        isMainWindowVisible = visible
+        guard !previewMode else { return }
+        start()
+        if visible {
+            Task {
+                await self.refreshLive()
+                await self.refreshHistorical(force: true)
+            }
+        }
+    }
+
     public func start() {
         guard !previewMode, loopTask == nil else { return }
         loopTask = Task { [weak self] in
             guard let self else { return }
             await self.refreshLive()
-            await self.refreshHistorical(force: true)
+            if self.isMainWindowVisible {
+                await self.refreshHistorical(force: true)
+            }
             while !Task.isCancelled {
-                let isActive = NSApp?.isActive ?? true
-                let delaySecs: Double = isActive ? 2.0 : 5.0
+                let isActive = self.isMainWindowVisible && (NSApp?.isActive ?? true)
+                let delaySecs: Double = isActive ? 2.0 : 3.5
                 try? await Task.sleep(for: .seconds(delaySecs))
                 if Task.isCancelled { break }
                 await self.refreshLive()
-                self.historyTickCounter += 1
-                if self.historyTickCounter % 3 == 0 {
-                    await self.refreshHistorical(force: false)
+                if self.isMainWindowVisible {
+                    self.historyTickCounter += 1
+                    if self.historyTickCounter % 3 == 0 {
+                        await self.refreshHistorical(force: false)
+                    }
                 }
             }
         }
@@ -123,9 +140,13 @@ public final class WorkbenchStore {
         do {
             let snap = try await client.fetchLive()
             self.liveSnapshot = snap
+            if !snap.recentIncidents.isEmpty || !isMainWindowVisible {
+                self.recentIncidents24h = snap.recentIncidents
+            }
             self.daemonConnected = true
             self.lastError = nil
-            if let sel = selectedGroupKey,
+            if isMainWindowVisible,
+               let sel = selectedGroupKey,
                let group = snap.groups.first(where: { $0.key == sel })
             {
                 scheduleCmdlineFetch(for: group)

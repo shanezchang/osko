@@ -37,8 +37,8 @@ struct WorkbenchShellView: View {
         .overlay(alignment: .bottom) {
             ToastBannerOverlay(store: store)
         }
-        .onAppear { store.start() }
-        .onDisappear { store.stop() }
+        .onAppear { store.setMainWindowVisible(true) }
+        .onDisappear { store.setMainWindowVisible(false) }
     }
 }
 

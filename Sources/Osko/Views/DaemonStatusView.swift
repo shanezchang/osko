@@ -3,11 +3,14 @@ import SwiftUI
 struct DaemonStatusView: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.colorScheme) private var scheme
+    @AppStorage("osko.showMenuBarExtra") private var showMenuBarExtra: Bool = true
+    @AppStorage("osko.menuBarMode") private var menuBarModeRaw: String = MenuBarDisplayMode.compact.rawValue
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 daemonHealthCard
+                menuBarSettingsCard
                 storageTiersCard
                 cliReferenceCard
             }
@@ -107,6 +110,44 @@ struct DaemonStatusView: View {
                     statTile("单次采集耗时", cov.map { String(format: "%.1f ms", $0.sampleMs) } ?? "—")
                     statTile("开机自启", DaemonManager.isLaunchAgentInstalled ? "已安装 LaunchAgent" : "未安装")
                 }
+            }
+        }
+    }
+
+    private var menuBarSettingsCard: some View {
+        WorkbenchCard(padding: 16) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("菜单栏常驻指标", systemImage: "menubar.rectangle")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("关闭主窗口后保留顶部实时微指标，点击可展开液态玻璃浮窗直达各模块")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if showMenuBarExtra {
+                    HStack(spacing: 3) {
+                        ForEach(MenuBarDisplayMode.allCases) { mode in
+                            let active = menuBarModeRaw == mode.rawValue
+                            Button {
+                                menuBarModeRaw = mode.rawValue
+                            } label: {
+                                Text(mode.label)
+                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                    .foregroundStyle(active ? .primary : .secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.045)))
+                }
+                Toggle("", isOn: $showMenuBarExtra)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
             }
         }
     }
