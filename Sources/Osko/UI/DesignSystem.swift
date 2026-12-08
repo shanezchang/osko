@@ -122,6 +122,7 @@ struct WorkbenchCard<Content: View>: View {
 extension View {
     @ViewBuilder
     func nativeGlassCapsule(tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if let tint {
                 self.glassEffect(.regular.tint(tint.opacity(0.18)), in: Capsule())
@@ -133,15 +134,24 @@ extension View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
         }
+        #else
+        self
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
+        #endif
     }
 
     @ViewBuilder
     func softTopScrollEdge() -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.scrollEdgeEffectStyle(.soft, for: .top)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 }
 

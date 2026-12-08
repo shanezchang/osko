@@ -17,9 +17,9 @@ permissions:
 jobs:
   release:
     name: Package & Publish macOS Release (arm64)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

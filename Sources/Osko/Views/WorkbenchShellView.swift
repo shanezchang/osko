@@ -51,6 +51,7 @@ struct WorkbenchShellView: View {
 
     @ToolbarContentBuilder
     private var telemetryToolbarItem: some ToolbarContent {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             ToolbarItem(placement: .automatic) {
                 telemetryStrip
@@ -61,6 +62,11 @@ struct WorkbenchShellView: View {
                 telemetryStrip
             }
         }
+        #else
+        ToolbarItem(placement: .automatic) {
+            telemetryStrip
+        }
+        #endif
     }
 
     @ViewBuilder
