@@ -19,56 +19,143 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
     }
 }
 
-struct MenuBarLabelView: View {
-    let store: WorkbenchStore
-    @AppStorage("osko.menuBarMode") private var modeRaw: String = MenuBarDisplayMode.compact.rawValue
+/// Pure AppKit `NSStatusBar` + on-demand `NSPopover` controller.
+/// Immune to SwiftUI `MenuBarExtra` / `AppGraph.makeMainMenu` AttributeGraph loops,
+/// and releases its `NSHostingController` whenever closed for zero idle GPU overhead.
+@MainActor
+final class StatusBarController: NSObject, NSPopoverDelegate {
+    private let store: WorkbenchStore
+    private let openMainWindow: @MainActor () -> Void
+    private let statusItem: NSStatusItem
+    private let popover: NSPopover
+    nonisolated(unsafe) private var defaultsObserver: NSObjectProtocol?
+    private var lastVisible: Bool?
+    private var lastIconOnly: Bool?
+    private var lastTitle: String?
 
-    private var mode: MenuBarDisplayMode {
-        MenuBarDisplayMode(rawValue: modeRaw) ?? .compact
-    }
+    init(store: WorkbenchStore, openMainWindow: @escaping @MainActor () -> Void) {
+        self.store = store
+        self.openMainWindow = openMainWindow
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.popover = NSPopover()
+        super.init()
 
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "waveform.path.ecg")
-                .symbolRenderingMode(.hierarchical)
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
 
-            if mode != .iconOnly, let text = readoutText {
-                Text(text)
-                    .monospacedDigit()
+        if let btn = statusItem.button {
+            let icon = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "Osko")
+            icon?.isTemplate = true
+            btn.image = icon
+            btn.imagePosition = .imageLeading
+            btn.target = self
+            btn.action = #selector(togglePopover(_:))
+        }
+
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshStatusButton()
             }
         }
-        .task {
-            store.start()
+
+        refreshStatusButton()
+    }
+
+    deinit {
+        if let observer = defaultsObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
-    private var readoutText: String? {
-        guard let host = store.liveSnapshot?.host else { return nil }
+    func refreshStatusButton() {
+        let show = UserDefaults.standard.object(forKey: "osko.showMenuBarExtra") as? Bool ?? true
+        if lastVisible != show {
+            lastVisible = show
+            statusItem.isVisible = show
+        }
+        guard show, let btn = statusItem.button else { return }
+
+        let modeRaw = UserDefaults.standard.string(forKey: "osko.menuBarMode") ?? MenuBarDisplayMode.compact.rawValue
+        let mode = MenuBarDisplayMode(rawValue: modeRaw) ?? .compact
+
+        guard mode != .iconOnly, let host = store.liveSnapshot?.host else {
+            if lastIconOnly != true || lastTitle != "" {
+                lastIconOnly = true
+                lastTitle = ""
+                btn.attributedTitle = NSAttributedString(string: "")
+                btn.title = ""
+                btn.imagePosition = .imageOnly
+            }
+            return
+        }
+
         let cpu = "\(Int(host.cpuTotal.rounded()))%"
         let temp = host.cpuTempC.map { "\(Int($0.rounded()))°" }
         let watts = host.powerWatts.map { String(format: "%.0fW", $0) }
 
+        let text: String
         switch mode {
         case .compact:
-            if let temp { return "\(cpu) · \(temp)" }
-            return cpu
+            text = temp.map { " \(cpu) · \($0)" } ?? " \(cpu)"
         case .full:
-            return [cpu, temp, watts].compactMap { $0 }.joined(separator: " · ")
+            text = " " + [cpu, temp, watts].compactMap { $0 }.joined(separator: " · ")
         case .thermalPower:
             let parts = [temp, watts].compactMap { $0 }
-            return parts.isEmpty ? cpu : parts.joined(separator: " · ")
+            text = " " + (parts.isEmpty ? cpu : parts.joined(separator: " · "))
         case .iconOnly:
-            return nil
+            text = ""
+        }
+
+        guard lastIconOnly != false || lastTitle != text else { return }
+        lastIconOnly = false
+        lastTitle = text
+        btn.imagePosition = .imageLeading
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        ]
+        btn.attributedTitle = NSAttributedString(string: text, attributes: attrs)
+    }
+
+    @objc private func togglePopover(_ sender: AnyObject?) {
+        if popover.isShown {
+            popover.performClose(sender)
+            return
+        }
+        guard let btn = statusItem.button else { return }
+        let root = MenuBarPopoverView(
+            store: store,
+            onDismiss: { [weak self] in
+                self?.popover.performClose(nil)
+            },
+            openMainWindow: { [weak self] in
+                self?.openMainWindow()
+            }
+        )
+        let hc = NSHostingController(rootView: root)
+        hc.sizingOptions = .preferredContentSize
+        popover.contentViewController = hc
+        popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    nonisolated func popoverDidClose(_ notification: Notification) {
+        Task { @MainActor in
+            self.popover.contentViewController = nil
         }
     }
 }
 
 struct MenuBarPopoverView: View {
     let store: WorkbenchStore
+    let onDismiss: () -> Void
     let openMainWindow: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.dismiss) private var dismiss
     @AppStorage("osko.menuBarMode") private var modeRaw: String = MenuBarDisplayMode.compact.rawValue
 
     private var modeBinding: Binding<MenuBarDisplayMode> {
@@ -168,7 +255,7 @@ struct MenuBarPopoverView: View {
             if let inc = latestInc {
                 Button {
                     store.jumpToIncident(inc)
-                    dismiss()
+                    onDismiss()
                     openMainWindow()
                 } label: {
                     HStack(spacing: 8) {
@@ -217,7 +304,7 @@ struct MenuBarPopoverView: View {
                     ForEach(topApps) { g in
                         Button {
                             store.inspectApp(key: g.key)
-                            dismiss()
+                            onDismiss()
                             openMainWindow()
                         } label: {
                             HStack(spacing: 8) {
@@ -284,7 +371,7 @@ struct MenuBarPopoverView: View {
 
     private func openSection(_ section: WorkbenchSection) {
         store.selectSection(section)
-        dismiss()
+        onDismiss()
         openMainWindow()
     }
 

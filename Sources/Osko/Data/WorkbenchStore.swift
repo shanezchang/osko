@@ -82,6 +82,7 @@ public final class WorkbenchStore {
     private var cmdlineCache: [Int32: String] = [:]
     private let previewMode: Bool
     @ObservationIgnored private var isMainWindowVisible: Bool = false
+    @ObservationIgnored public var onLiveUpdate: (@MainActor () -> Void)?
 
     public init(
         client: DaemonClient = DaemonClient(),
@@ -145,6 +146,7 @@ public final class WorkbenchStore {
             }
             self.daemonConnected = true
             self.lastError = nil
+            self.onLiveUpdate?()
             if isMainWindowVisible,
                let sel = selectedGroupKey,
                let group = snap.groups.first(where: { $0.key == sel })
@@ -154,6 +156,7 @@ public final class WorkbenchStore {
         } catch {
             self.daemonConnected = false
             self.lastError = "未检测到运行中的后台采集服务"
+            self.onLiveUpdate?()
         }
     }
 
