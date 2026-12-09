@@ -6,6 +6,7 @@
 
 **Persistent Apple Silicon telemetry, hardware vitals, and historical load diagnostics for macOS 26+.**
 
+[![Website](https://img.shields.io/badge/Website-osko--mac.vercel.app-0B6E58?style=flat-square)](https://osko-mac.vercel.app)
 [![Release](https://img.shields.io/github/v/release/shanezchang/osko?style=flat-square&color=E04322&label=Release)](https://github.com/shanezchang/osko/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/shanezchang/osko/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/shanezchang/osko/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/macOS-26%2B%20Apple%20Silicon-1D1D1F?style=flat-square&logo=apple&logoColor=white)](https://github.com/shanezchang/osko/releases)
@@ -13,6 +14,8 @@
 [![License](https://img.shields.io/badge/License-MIT-2F855A?style=flat-square)](LICENSE)
 
 <p>
+  <a href="https://osko-mac.vercel.app"><strong>Website</strong></a> &nbsp;·&nbsp;
+  <a href="https://osko-mac.vercel.app/zh/">中文官网</a> &nbsp;·&nbsp;
   <a href="#highlights">Highlights</a> &nbsp;·&nbsp;
   <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp;
   <a href="#installation">Installation</a> &nbsp;·&nbsp;

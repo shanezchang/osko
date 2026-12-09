@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "world": "Swiss Precision Instrument Sheet",
+  "seedReference": "seed:ef8e6b5752f8dd50",
+  "mode": "persuade",
+  "tokens": {
+    "color": {
+      "ground": "#f3f2ee",
+      "surface": "#eceae3",
+      "surfaceElevated": "#faf9f6",
+      "ink": "#141517",
+      "inkSecondary": "#42454a",
+      "inkMuted": "#5a5e65",
+      "rule": "#d3d0c8",
+      "ruleStrong": "#b8b4a9",
+      "vermilion": "#c83517",
+      "vermilionHover": "#ad2b10",
+      "teal": "#0b6e58",
+      "codeGround": "#17191c",
+      "codeInk": "#e8eae6"
+    },
+    "typography": {
+      "display": "Archivo",
+      "body": "Archivo",
+      "mono": "JetBrains Mono",
+      "selfHosted": [
+        "site/public/fonts/archivo-latin.woff2",
+        "site/public/fonts/archivo-latin-ext.woff2",
+        "site/public/fonts/jetbrains-mono-latin.woff2",
+        "site/public/fonts/jetbrains-mono-latin-ext.woff2"
+      ]
+    },
+    "radius": {
+      "sm": "6px",
+      "md": "8px"
+    },
+    "layout": {
+      "maxWidth": "1380px",
+      "heroSplit": "41% / 59%",
+      "mastheadHeight": "60px"
+    }
+  }
+}

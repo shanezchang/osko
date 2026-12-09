@@ -5,3 +5,9 @@ dist/
 .DS_Store
 *.xcodeproj
 *.xcworkspace
+site/node_modules/
+site/dist/
+site/.vercel/
+site/.env*
+.impeccable/mocks/
+.impeccable/review/

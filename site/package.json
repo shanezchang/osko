@@ -1,0 +1,13 @@
+{
+  "name": "osko-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node serve.mjs",
+    "test": "node --test analytics.test.mjs && npm run build"
+  },
+  "dependencies": {
+    "@vercel/analytics": "2.0.1"
+  }
+}
