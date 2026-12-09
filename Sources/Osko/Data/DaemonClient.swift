@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import Foundation
 
 public enum DaemonClientError: Error, Sendable {
@@ -6,11 +7,12 @@ public enum DaemonClientError: Error, Sendable {
     case pathTooLong
     case connectFailed(Int32)
     case ioFailed
+    case responseTooLarge
     case serverError(String)
     case decodeFailed
 }
 
-private struct IpcResponseEnvelope: Decodable {
+private struct IpcResponseEnvelope: Decodable, Sendable {
     let status: String
     let data: LiveSnapshotDTO?
     let map: [String: String]?
@@ -20,35 +22,38 @@ private struct IpcResponseEnvelope: Decodable {
 }
 
 /// Ultra-lightweight POSIX AF_UNIX client speaking newline-delimited JSON to `oskod.sock`.
+/// Blocking POSIX socket I/O runs on a dedicated serial DispatchQueue so Swift's cooperative pool never stalls.
 public actor DaemonClient {
+    private static let maxResponseBytes = 16 * 1024 * 1024
+
     private let socketPath: String
-    private let decoder = JSONDecoder()
+    private let ioQueue = DispatchQueue(label: "local.osko.daemon-client", qos: .userInitiated)
 
     public init(socketPath: String = OskoPaths.socketURL.path) {
         self.socketPath = socketPath
     }
 
-    public func ping() throws -> (pid: Int32, version: String) {
-        let env = try roundTrip(payload: "{\"cmd\":\"ping\"}\n")
+    public func ping() async throws -> (pid: Int32, version: String) {
+        let env = try await roundTrip(payload: "{\"cmd\":\"ping\"}\n")
         if env.status == "pong", let pid = env.pid, let version = env.version {
             return (pid, version)
         }
         throw DaemonClientError.serverError(env.message ?? "unexpected ping reply")
     }
 
-    public func fetchLive() throws -> LiveSnapshotDTO {
-        let env = try roundTrip(payload: "{\"cmd\":\"live\"}\n")
+    public func fetchLive() async throws -> LiveSnapshotDTO {
+        let env = try await roundTrip(payload: "{\"cmd\":\"live\"}\n")
         if env.status == "live", let data = env.data {
             return data
         }
         throw DaemonClientError.serverError(env.message ?? "unavailable")
     }
 
-    public func fetchCmdlines(pids: [Int32]) throws -> [Int32: String] {
+    public func fetchCmdlines(pids: [Int32]) async throws -> [Int32: String] {
         guard !pids.isEmpty else { return [:] }
         let limited = Array(pids.prefix(64))
         let pidList = limited.map(String.init).joined(separator: ",")
-        let env = try roundTrip(payload: "{\"cmd\":\"cmdlines\",\"pids\":[\(pidList)]}\n")
+        let env = try await roundTrip(payload: "{\"cmd\":\"cmdlines\",\"pids\":[\(pidList)]}\n")
         if env.status == "cmdlines", let raw = env.map {
             var out: [Int32: String] = [:]
             for (k, v) in raw {
@@ -61,7 +66,22 @@ public actor DaemonClient {
         return [:]
     }
 
-    private func roundTrip(payload: String) throws -> IpcResponseEnvelope {
+    private func roundTrip(payload: String) async throws -> IpcResponseEnvelope {
+        let path = self.socketPath
+        let queue = self.ioQueue
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    let env = try Self.syncRoundTrip(socketPath: path, payload: payload)
+                    continuation.resume(returning: env)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func syncRoundTrip(socketPath: String, payload: String) throws -> IpcResponseEnvelope {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw DaemonClientError.socketUnavailable }
         defer { Darwin.close(fd) }
@@ -87,11 +107,14 @@ public actor DaemonClient {
             }
         }
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let rc = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                Darwin.connect(fd, sa, addrLen)
+        var rc: Int32 = -1
+        repeat {
+            rc = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    Darwin.connect(fd, sa, addrLen)
+                }
             }
-        }
+        } while rc < 0 && errno == EINTR
         guard rc == 0 else {
             throw DaemonClientError.connectFailed(errno)
         }
@@ -102,6 +125,7 @@ public actor DaemonClient {
             let n = sendData.withUnsafeBytes { raw in
                 Darwin.send(fd, raw.baseAddress!.advanced(by: sent), sendData.count - sent, 0)
             }
+            if n < 0 && errno == EINTR { continue }
             if n <= 0 { throw DaemonClientError.ioFailed }
             sent += n
         }
@@ -112,10 +136,17 @@ public actor DaemonClient {
         while true {
             let n = Darwin.recv(fd, &chunk, chunk.count, 0)
             if n > 0 {
-                responseData.append(contentsOf: chunk[0..<n])
-                if chunk[0..<n].contains(0x0A) { // newline terminator
+                if let nlIdx = chunk[0..<n].firstIndex(of: 0x0A) {
+                    if responseData.count + nlIdx > maxResponseBytes {
+                        throw DaemonClientError.responseTooLarge
+                    }
+                    responseData.append(contentsOf: chunk[0..<nlIdx])
                     break
                 }
+                if responseData.count + n > maxResponseBytes {
+                    throw DaemonClientError.responseTooLarge
+                }
+                responseData.append(contentsOf: chunk[0..<n])
             } else if n == 0 {
                 break
             } else {
@@ -126,7 +157,7 @@ public actor DaemonClient {
 
         guard !responseData.isEmpty else { throw DaemonClientError.ioFailed }
         do {
-            return try decoder.decode(IpcResponseEnvelope.self, from: responseData)
+            return try JSONDecoder().decode(IpcResponseEnvelope.self, from: responseData)
         } catch {
             throw DaemonClientError.decodeFailed
         }

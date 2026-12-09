@@ -158,6 +158,7 @@ name = "osko-core"
 version = "1.3.0"
 dependencies = [
  "anyhow",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

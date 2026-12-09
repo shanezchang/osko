@@ -5,11 +5,18 @@ import SwiftUI
 @main
 struct OskoEntry {
     @MainActor
-    static func main() async {
+    static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         #if DEBUG
         if arguments.first == "--render-preview", let outDir = arguments.dropFirst().first {
-            await renderPreviews(outputDir: outDir)
+            var finished = false
+            Task { @MainActor in
+                await renderPreviews(outputDir: outDir)
+                finished = true
+            }
+            while !finished {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+            }
             return
         }
         #endif

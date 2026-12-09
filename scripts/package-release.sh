@@ -4,10 +4,20 @@ set -euo pipefail
 project="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$project"
 
-# Determine version tag (e.g., v1.1.0) from argument, env, or Resources/Info.plist
+# Determine version tag (e.g., v1.3.0) from argument, env, or Resources/Info.plist
 raw_ver="${1:-${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)}}"
-tag="${raw_ver#v}"
-tag="v${tag}"
+ver="${raw_ver#v}"
+tag="v${ver}"
+if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+  echo "Invalid version tag: '$raw_ver' (expected vX.Y.Z)" >&2
+  exit 1
+fi
+plist_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+cargo_ver="$(sed -nE 's/^version = "([^"]+)"/\1/p' daemon/Cargo.toml | head -n1)"
+if [[ "$plist_ver" != "$ver" || "$cargo_ver" != "$ver" ]]; then
+  echo "Version mismatch: requested $tag, Info.plist=$plist_ver, Cargo.toml=$cargo_ver" >&2
+  exit 1
+fi
 arch="$(uname -m)"
 dist_dir="$project/dist"
 mkdir -p "$dist_dir"

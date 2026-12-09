@@ -1,5 +1,9 @@
 use crate::models::{AppGroup, HostTelemetry, IncidentRecord};
 use serde_json::json;
+use std::collections::VecDeque;
+
+const SWAP_SURGE_WINDOW_SECS: i64 = 300;
+const SWAP_SURGE_THRESHOLD_BYTES: u64 = 512 * 1_048_576;
 
 /// Hysteresis-guarded anomaly detector that turns raw telemetry streams into
 /// concise, high-signal Incident Records (no single-tick spam).
@@ -9,8 +13,7 @@ pub struct IncidentDetector {
     disk_active: Option<ActiveEvent>,
     thermal_active: Option<ActiveEvent>,
     wakeup_active: Option<ActiveEvent>,
-    last_swap_bytes: u64,
-    last_swap_ts: i64,
+    swap_window: VecDeque<(i64, u64)>,
 }
 
 struct ActiveEvent {
@@ -38,8 +41,7 @@ impl IncidentDetector {
             disk_active: None,
             thermal_active: None,
             wakeup_active: None,
-            last_swap_bytes: 0,
-            last_swap_ts: 0,
+            swap_window: VecDeque::new(),
         }
     }
 
@@ -49,15 +51,23 @@ impl IncidentDetector {
         let ts = host.ts;
 
         // 1. Sustained CPU spike: host CPU >= 70% OR single app >= 200% for >= 3 consecutive ticks (~10–15s)
+        let host_cpu = finite_or_zero(host.cpu_total);
         let top_cpu = groups
             .iter()
+            .filter(|g| g.cpu_instant.is_finite())
             .max_by(|a, b| a.cpu_instant.total_cmp(&b.cpu_instant));
-        let cpu_hot = host.cpu_total >= 70.0
-            || top_cpu.map(|g| g.cpu_instant >= 200.0).unwrap_or(false);
+        let top_cpu_val = top_cpu.map(|g| g.cpu_instant).unwrap_or(0.0);
+        let cpu_hot = host_cpu >= 70.0 || top_cpu_val >= 200.0;
         if cpu_hot {
-            let sev = if host.cpu_total >= 88.0 { "critical" } else { "warning" };
+            let sev = if host_cpu >= 88.0 || top_cpu_val >= 400.0 {
+                "critical"
+            } else {
+                "warning"
+            };
+            let peak_metric = if host_cpu >= 70.0 { host_cpu } else { top_cpu_val };
             let mut top3: Vec<(String, f64)> = groups
                 .iter()
+                .filter(|g| g.cpu_instant.is_finite())
                 .map(|g| (g.name.clone(), g.cpu_instant))
                 .collect();
             top3.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -66,45 +76,25 @@ impl IncidentDetector {
             update_active(
                 &mut self.cpu_active,
                 ts,
-                host.cpu_total,
+                peak_metric,
                 sev,
                 top_cpu.map(|g| g.key.clone()),
                 top_cpu.map(|g| g.name.clone()),
                 top3,
             );
         } else if let Some(ev) = self.cpu_active.take()
-            && (ev.ticks >= 3 || (ev.last_ts - ev.start_ts) >= 10)
+            && let Some(rec) = finalize_cpu_incident(ev)
         {
-            let dur = (ev.last_ts - ev.start_ts).max(5);
-            let top_desc = ev
-                .top_contributors
-                .iter()
-                .take(2)
-                .map(|(n, v)| format!("{n} {v:.0}%"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            emitted.push(IncidentRecord {
-                id: 0,
-                start_ts: ev.start_ts,
-                end_ts: ev.last_ts,
-                kind: "cpu_spike".into(),
-                severity: ev.severity,
-                title: format!("CPU Spike {:.0}%", ev.peak_value),
-                summary: format!("Sustained {}s · {}", dur, top_desc),
-                peak_value: ev.peak_value,
-                primary_app_key: ev.primary_key,
-                primary_app_name: ev.primary_name,
-                details_json: json!({ "top": ev.top_contributors }).to_string(),
-            });
+            emitted.push(rec);
         }
 
-        // 2. Memory Pressure (>= Warning) or Swap Surge (+512 MiB in <= 5 min)
+        // 2. Memory Pressure (>= Warning) or Swap Surge (+512 MiB within a rolling 5m window)
         let top_mem = groups.iter().max_by_key(|g| g.mem_bytes);
         let mem_hot = host.mem_pressure >= 2;
         if mem_hot {
             let sev = if host.mem_pressure >= 4 { "critical" } else { "warning" };
             let used_pct = if host.mem_physical > 0 {
-                host.mem_used as f64 / host.mem_physical as f64 * 100.0
+                (host.mem_used as f64 / host.mem_physical as f64 * 100.0).clamp(0.0, 100.0)
             } else {
                 0.0
             };
@@ -125,69 +115,82 @@ impl IncidentDetector {
                 top3,
             );
         } else if let Some(ev) = self.mem_active.take()
-            && ev.ticks >= 2
+            && let Some(rec) = finalize_mem_incident(ev)
         {
-            let top_desc = ev
-                .top_contributors
-                .iter()
-                .take(2)
-                .map(|(n, v)| format!("{n} {v:.1}G"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            emitted.push(IncidentRecord {
-                id: 0,
-                start_ts: ev.start_ts,
-                end_ts: ev.last_ts,
-                kind: "memory_pressure".into(),
-                severity: ev.severity,
-                title: format!("Memory Pressure ({:.0}% used)", ev.peak_value),
-                summary: format!("Top consumers: {}", top_desc),
-                peak_value: ev.peak_value,
-                primary_app_key: ev.primary_key,
-                primary_app_name: ev.primary_name,
-                details_json: json!({ "top_gb": ev.top_contributors }).to_string(),
-            });
+            emitted.push(rec);
         }
 
-        // Swap surge detection
-        if self.last_swap_ts == 0 {
-            self.last_swap_ts = ts;
-            self.last_swap_bytes = host.swap_used;
-        } else if ts - self.last_swap_ts <= 300 && host.swap_used >= self.last_swap_bytes + 512 * 1_048_576 {
-            let delta_mb = (host.swap_used - self.last_swap_bytes) as f64 / 1_048_576.0;
-            let total_gb = host.swap_used as f64 / 1_073_741_824.0;
-            emitted.push(IncidentRecord {
-                id: 0,
-                start_ts: self.last_swap_ts,
-                end_ts: ts,
-                kind: "swap_surge".into(),
-                severity: if total_gb >= 4.0 { "critical".into() } else { "warning".into() },
-                title: format!("Swap Grew to {:.1} GiB", total_gb),
-                summary: format!(
-                    "+{:.0} MiB in 5m · Top app: {}",
-                    delta_mb,
-                    top_mem.map(|g| g.name.as_str()).unwrap_or("Unknown")
-                ),
-                peak_value: total_gb,
-                primary_app_key: top_mem.map(|g| g.key.clone()),
-                primary_app_name: top_mem.map(|g| g.name.clone()),
-                details_json: json!({ "delta_mb": delta_mb, "swap_gb": total_gb }).to_string(),
-            });
-            self.last_swap_ts = ts;
-            self.last_swap_bytes = host.swap_used;
-        } else if ts - self.last_swap_ts > 300 || host.swap_used < self.last_swap_bytes {
-            self.last_swap_ts = ts;
-            self.last_swap_bytes = host.swap_used;
+        // Rolling 5-minute swap surge detection (resilient to boundary crossings and backward clock jumps)
+        if let Some(&(last_ts, _)) = self.swap_window.back()
+            && ts < last_ts
+        {
+            self.swap_window.clear();
         }
+        while let Some(&(old_ts, _)) = self.swap_window.front() {
+            if ts.saturating_sub(old_ts) > SWAP_SURGE_WINDOW_SECS {
+                self.swap_window.pop_front();
+            } else {
+                break;
+            }
+        }
+        if let Some(&(base_ts, min_swap)) = self
+            .swap_window
+            .iter()
+            .min_by_key(|(_, bytes)| *bytes)
+        {
+            let delta_bytes = host.swap_used.saturating_sub(min_swap);
+            if delta_bytes >= SWAP_SURGE_THRESHOLD_BYTES {
+                let delta_mb = delta_bytes as f64 / 1_048_576.0;
+                let total_gb = host.swap_used as f64 / 1_073_741_824.0;
+                let elapsed_secs = (ts - base_ts).max(1);
+                emitted.push(IncidentRecord {
+                    id: 0,
+                    start_ts: base_ts,
+                    end_ts: ts.max(base_ts),
+                    kind: "swap_surge".into(),
+                    severity: if total_gb >= 4.0 {
+                        "critical".into()
+                    } else {
+                        "warning".into()
+                    },
+                    title: format!("Swap Grew to {:.1} GiB", total_gb),
+                    summary: format!(
+                        "+{:.0} MiB in {} · Top app: {}",
+                        delta_mb,
+                        fmt_short_window(elapsed_secs),
+                        top_mem.map(|g| g.name.as_str()).unwrap_or("Unknown")
+                    ),
+                    peak_value: total_gb,
+                    primary_app_key: top_mem.map(|g| g.key.clone()),
+                    primary_app_name: top_mem.map(|g| g.name.clone()),
+                    details_json: json!({
+                        "delta_mb": delta_mb,
+                        "swap_gb": total_gb,
+                        "elapsed_secs": elapsed_secs
+                    })
+                    .to_string(),
+                });
+                self.swap_window.clear();
+            }
+        }
+        self.swap_window.push_back((ts, host.swap_used));
 
         // 3. Disk I/O storm (>= 250 MB/s sustained)
-        let disk_mbps = (host.disk_read_bps + host.disk_write_bps) / 1_048_576.0;
+        let disk_mbps = (finite_or_zero(host.disk_read_bps) + finite_or_zero(host.disk_write_bps)) / 1_048_576.0;
         let top_disk = groups
             .iter()
-            .max_by(|a, b| (a.disk_read_bps + a.disk_write_bps).total_cmp(&(b.disk_read_bps + b.disk_write_bps)));
+            .filter(|g| g.disk_read_bps.is_finite() && g.disk_write_bps.is_finite())
+            .max_by(|a, b| {
+                (a.disk_read_bps + a.disk_write_bps).total_cmp(&(b.disk_read_bps + b.disk_write_bps))
+            });
         if disk_mbps >= 250.0 {
             let contributors = top_disk
-                .map(|g| vec![(g.name.clone(), (g.disk_read_bps + g.disk_write_bps) / 1_048_576.0)])
+                .map(|g| {
+                    vec![(
+                        g.name.clone(),
+                        (g.disk_read_bps + g.disk_write_bps) / 1_048_576.0,
+                    )]
+                })
                 .unwrap_or_default();
             update_active(
                 &mut self.disk_active,
@@ -199,25 +202,9 @@ impl IncidentDetector {
                 contributors,
             );
         } else if let Some(ev) = self.disk_active.take()
-            && ev.ticks >= 2
+            && let Some(rec) = finalize_disk_incident(ev)
         {
-            emitted.push(IncidentRecord {
-                id: 0,
-                start_ts: ev.start_ts,
-                end_ts: ev.last_ts,
-                kind: "disk_storm".into(),
-                severity: ev.severity,
-                title: format!("Heavy Disk I/O {:.0} MB/s", ev.peak_value),
-                summary: format!(
-                    "Sustained {}s · Primary: {}",
-                    (ev.last_ts - ev.start_ts).max(5),
-                    ev.primary_name.as_deref().unwrap_or("System I/O")
-                ),
-                peak_value: ev.peak_value,
-                primary_app_key: ev.primary_key,
-                primary_app_name: ev.primary_name,
-                details_json: json!({ "top_mbps": ev.top_contributors }).to_string(),
-            });
+            emitted.push(rec);
         }
 
         // 4. Thermal throttle (serious or critical)
@@ -232,30 +219,15 @@ impl IncidentDetector {
                 vec![],
             );
         } else if let Some(ev) = self.thermal_active.take()
-            && ev.ticks >= 2
+            && let Some(rec) = finalize_thermal_incident(ev)
         {
-            emitted.push(IncidentRecord {
-                id: 0,
-                start_ts: ev.start_ts,
-                end_ts: ev.last_ts,
-                kind: "thermal_throttle".into(),
-                severity: ev.severity,
-                title: "Thermal Throttling".into(),
-                summary: format!(
-                    "Sustained {}s · Primary: {}",
-                    (ev.last_ts - ev.start_ts).max(5),
-                    ev.primary_name.as_deref().unwrap_or("Heavy load")
-                ),
-                peak_value: ev.peak_value,
-                primary_app_key: ev.primary_key,
-                primary_app_name: ev.primary_name,
-                details_json: "{}".into(),
-            });
+            emitted.push(rec);
         }
 
         // 5. Idle Wakeups storm (a single app >= 1200 wakeups/s sustained)
         let top_wk = groups
             .iter()
+            .filter(|g| g.wakeups_per_sec.is_finite())
             .max_by(|a, b| a.wakeups_per_sec.total_cmp(&b.wakeups_per_sec));
         if let Some(wk) = top_wk.filter(|g| g.wakeups_per_sec >= 1200.0) {
             update_active(
@@ -268,28 +240,182 @@ impl IncidentDetector {
                 vec![(wk.name.clone(), wk.wakeups_per_sec)],
             );
         } else if let Some(ev) = self.wakeup_active.take()
-            && ev.ticks >= 4
+            && let Some(rec) = finalize_wakeup_incident(ev)
         {
-            emitted.push(IncidentRecord {
-                id: 0,
-                start_ts: ev.start_ts,
-                end_ts: ev.last_ts,
-                kind: "wakeup_storm".into(),
-                severity: ev.severity,
-                title: format!("High Wakeups {:.0}/s", ev.peak_value),
-                summary: format!(
-                    "{} frequently waking CPU",
-                    ev.primary_name.as_deref().unwrap_or("Unknown app")
-                ),
-                peak_value: ev.peak_value,
-                primary_app_key: ev.primary_key,
-                primary_app_name: ev.primary_name,
-                details_json: json!({ "wakeups": ev.top_contributors }).to_string(),
-            });
+            emitted.push(rec);
         }
 
         emitted
     }
+
+    /// Flushes any sustained in-flight incidents on daemon shutdown so anomalies are not lost.
+    pub fn flush_active(&mut self) -> Vec<IncidentRecord> {
+        let mut emitted = Vec::new();
+        if let Some(ev) = self.cpu_active.take()
+            && let Some(rec) = finalize_cpu_incident(ev)
+        {
+            emitted.push(rec);
+        }
+        if let Some(ev) = self.mem_active.take()
+            && let Some(rec) = finalize_mem_incident(ev)
+        {
+            emitted.push(rec);
+        }
+        if let Some(ev) = self.disk_active.take()
+            && let Some(rec) = finalize_disk_incident(ev)
+        {
+            emitted.push(rec);
+        }
+        if let Some(ev) = self.thermal_active.take()
+            && let Some(rec) = finalize_thermal_incident(ev)
+        {
+            emitted.push(rec);
+        }
+        if let Some(ev) = self.wakeup_active.take()
+            && let Some(rec) = finalize_wakeup_incident(ev)
+        {
+            emitted.push(rec);
+        }
+        emitted
+    }
+}
+
+fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn fmt_short_window(secs: i64) -> String {
+    if secs >= 60 {
+        format!("{}m", (secs + 30) / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn finalize_cpu_incident(ev: ActiveEvent) -> Option<IncidentRecord> {
+    let end_ts = ev.last_ts.max(ev.start_ts);
+    if !(ev.ticks >= 3 || (end_ts - ev.start_ts) >= 10) {
+        return None;
+    }
+    let dur = (end_ts - ev.start_ts).max(5);
+    let top_desc = ev
+        .top_contributors
+        .iter()
+        .take(2)
+        .map(|(n, v)| format!("{n} {v:.0}%"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(IncidentRecord {
+        id: 0,
+        start_ts: ev.start_ts,
+        end_ts,
+        kind: "cpu_spike".into(),
+        severity: ev.severity,
+        title: format!("CPU Spike {:.0}%", ev.peak_value),
+        summary: format!("Sustained {}s · {}", dur, top_desc),
+        peak_value: ev.peak_value,
+        primary_app_key: ev.primary_key,
+        primary_app_name: ev.primary_name,
+        details_json: json!({ "top": ev.top_contributors }).to_string(),
+    })
+}
+
+fn finalize_mem_incident(ev: ActiveEvent) -> Option<IncidentRecord> {
+    if ev.ticks < 2 {
+        return None;
+    }
+    let end_ts = ev.last_ts.max(ev.start_ts);
+    let top_desc = ev
+        .top_contributors
+        .iter()
+        .take(2)
+        .map(|(n, v)| format!("{n} {v:.1}G"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(IncidentRecord {
+        id: 0,
+        start_ts: ev.start_ts,
+        end_ts,
+        kind: "memory_pressure".into(),
+        severity: ev.severity,
+        title: format!("Memory Pressure ({:.0}% used)", ev.peak_value),
+        summary: format!("Top consumers: {}", top_desc),
+        peak_value: ev.peak_value,
+        primary_app_key: ev.primary_key,
+        primary_app_name: ev.primary_name,
+        details_json: json!({ "top_gb": ev.top_contributors }).to_string(),
+    })
+}
+
+fn finalize_disk_incident(ev: ActiveEvent) -> Option<IncidentRecord> {
+    if ev.ticks < 2 {
+        return None;
+    }
+    let end_ts = ev.last_ts.max(ev.start_ts);
+    Some(IncidentRecord {
+        id: 0,
+        start_ts: ev.start_ts,
+        end_ts,
+        kind: "disk_storm".into(),
+        severity: ev.severity,
+        title: format!("Heavy Disk I/O {:.0} MB/s", ev.peak_value),
+        summary: format!(
+            "Sustained {}s · Primary: {}",
+            (end_ts - ev.start_ts).max(5),
+            ev.primary_name.as_deref().unwrap_or("System I/O")
+        ),
+        peak_value: ev.peak_value,
+        primary_app_key: ev.primary_key,
+        primary_app_name: ev.primary_name,
+        details_json: json!({ "top_mbps": ev.top_contributors }).to_string(),
+    })
+}
+
+fn finalize_thermal_incident(ev: ActiveEvent) -> Option<IncidentRecord> {
+    if ev.ticks < 2 {
+        return None;
+    }
+    let end_ts = ev.last_ts.max(ev.start_ts);
+    Some(IncidentRecord {
+        id: 0,
+        start_ts: ev.start_ts,
+        end_ts,
+        kind: "thermal_throttle".into(),
+        severity: ev.severity,
+        title: "Thermal Throttling".into(),
+        summary: format!(
+            "Sustained {}s · Primary: {}",
+            (end_ts - ev.start_ts).max(5),
+            ev.primary_name.as_deref().unwrap_or("Heavy load")
+        ),
+        peak_value: ev.peak_value,
+        primary_app_key: ev.primary_key,
+        primary_app_name: ev.primary_name,
+        details_json: "{}".into(),
+    })
+}
+
+fn finalize_wakeup_incident(ev: ActiveEvent) -> Option<IncidentRecord> {
+    if ev.ticks < 4 {
+        return None;
+    }
+    let end_ts = ev.last_ts.max(ev.start_ts);
+    Some(IncidentRecord {
+        id: 0,
+        start_ts: ev.start_ts,
+        end_ts,
+        kind: "wakeup_storm".into(),
+        severity: ev.severity,
+        title: format!("High Wakeups {:.0}/s", ev.peak_value),
+        summary: format!(
+            "{} frequently waking CPU",
+            ev.primary_name.as_deref().unwrap_or("Unknown app")
+        ),
+        peak_value: ev.peak_value,
+        primary_app_key: ev.primary_key,
+        primary_app_name: ev.primary_name,
+        details_json: json!({ "wakeups": ev.top_contributors }).to_string(),
+    })
 }
 
 fn update_active(
@@ -301,11 +427,12 @@ fn update_active(
     primary_name: Option<String>,
     contributors: Vec<(String, f64)>,
 ) {
+    let safe_val = finite_or_zero(value);
     if let Some(ev) = slot.as_mut() {
-        ev.last_ts = ts;
+        ev.last_ts = ts.max(ev.start_ts);
         ev.ticks += 1;
-        if value > ev.peak_value {
-            ev.peak_value = value;
+        if safe_val > ev.peak_value {
+            ev.peak_value = safe_val;
             ev.primary_key = primary_key;
             ev.primary_name = primary_name;
             ev.top_contributors = contributors;
@@ -317,7 +444,7 @@ fn update_active(
         *slot = Some(ActiveEvent {
             start_ts: ts,
             last_ts: ts,
-            peak_value: value,
+            peak_value: safe_val,
             severity: severity.into(),
             primary_key,
             primary_name,

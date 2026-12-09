@@ -149,7 +149,7 @@ Processes are grouped automatically by `.app` bundle and parent chain with activ
 2. Open the DMG and drag **Osko.app** into **Applications**.
 3. Open **Osko**, navigate to **Settings**, and click **Install & Start Daemon** to register the user-level `oskod` LaunchAgent (no root required, auto-starts at login).
 
-> **Note on ad-hoc signing:** Prebuilt releases are locally ad-hoc signed. If macOS Gatekeeper warns on first launch, right-click `Osko.app` → **Open**, or run:
+> **Note on ad-hoc signing:** Prebuilt releases are locally ad-hoc signed without an Apple Developer ID. If macOS 26 Gatekeeper blocks first launch, allow it in **System Settings → Privacy & Security → Open Anyway**, or run:
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Osko.app
 > ```
@@ -244,6 +244,12 @@ scripts/
 ├── package-release.sh       # Package drag-to-Applications DMG, ZIP & SHA256SUMS.txt
 ├── install-daemon.sh        # Install and start user-level LaunchAgent
 └── uninstall-daemon.sh      # Stop and remove LaunchAgent (preserves SQLite history by default)
+site/
+├── build.mjs                # Static HTML/sitemap/robots generator for EN (/) & ZH (/zh/)
+├── content.mjs              # Bilingual copy, release links & CLI sample transcripts
+├── styles.css               # Swiss Precision Instrument Sheet design system
+├── app.js                   # Progressive-enhancement tabs, Light/Dark sync & copy helpers
+└── analytics.js             # Privacy-guarded Vercel Web Analytics (DNT/GPC + beforeSend)
 ```
 
 ```bash

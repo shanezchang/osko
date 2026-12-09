@@ -1,4 +1,4 @@
-import { cp, mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import {
   CHECKSUM_URL,
   CLI_SAMPLES,
@@ -18,27 +18,42 @@ const escapeHtml = (value) =>
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 
+const serializeJsonLd = (obj) =>
+  JSON.stringify(obj)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026");
+
+await rm("dist", { recursive: true, force: true });
 await mkdir("dist/assets", { recursive: true });
 await mkdir("dist/zh", { recursive: true });
-await cp("public", "dist", { recursive: true });
+await cp("public", "dist", {
+  recursive: true,
+  filter: (src) => !src.endsWith(".webp.json"),
+});
 await cp("styles.css", "dist/assets/styles.css");
 await cp("app.js", "dist/assets/app.js");
 await cp("analytics.js", "dist/assets/analytics.js");
-await cp(
-  "node_modules/@vercel/analytics/dist/index.mjs",
-  "dist/assets/vercel-analytics.mjs",
-);
+
+const vercelAnalyticsSrc = (
+  await readFile("node_modules/@vercel/analytics/dist/index.mjs", "utf8")
+).replace(/\n\/\/# sourceMappingURL=.*$/m, "\n");
+await writeFile("dist/assets/vercel-analytics.mjs", vercelAnalyticsSrc);
 await cp(
   "node_modules/@vercel/analytics/LICENSE",
   "dist/assets/vercel-analytics-LICENSE.txt",
 );
 
 function renderPage(t) {
-  const cliMap = CLI_SAMPLES[t.key];
-  const initialCli = cliMap.status;
+  const cliEntries = Object.entries(CLI_SAMPLES[t.key]);
   const firstTab = t.hero.tabs[0];
+  const canonicalUrl = escapeHtml(SITE_ORIGIN + t.path);
+  const enUrl = escapeHtml(`${SITE_ORIGIN}/`);
+  const zhUrl = escapeHtml(`${SITE_ORIGIN}/zh/`);
+  const ogImageUrl = escapeHtml(`${SITE_ORIGIN}/assets/og-card.png`);
 
   const jsonLd = {
     "@context": "https://schema.org",
@@ -73,29 +88,29 @@ function renderPage(t) {
   <title>${escapeHtml(t.title)}</title>
   <meta name="description" content="${escapeHtml(t.description)}">
   <meta name="theme-color" content="#f3f2ee">
-  <link rel="canonical" href="${SITE_ORIGIN + t.path}">
-  <link rel="alternate" hreflang="en" href="${SITE_ORIGIN}/">
-  <link rel="alternate" hreflang="zh-Hans" href="${SITE_ORIGIN}/zh/">
-  <link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}/">
+  <link rel="canonical" href="${canonicalUrl}">
+  <link rel="alternate" hreflang="en" href="${enUrl}">
+  <link rel="alternate" hreflang="zh-Hans" href="${zhUrl}">
+  <link rel="alternate" hreflang="x-default" href="${enUrl}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Osko">
   <meta property="og:title" content="${escapeHtml(t.title)}">
   <meta property="og:description" content="${escapeHtml(t.description)}">
-  <meta property="og:url" content="${SITE_ORIGIN + t.path}">
-  <meta property="og:image" content="${SITE_ORIGIN}/assets/og-card.png">
+  <meta property="og:url" content="${canonicalUrl}">
+  <meta property="og:image" content="${ogImageUrl}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:locale" content="${t.ogLocale}">
+  <meta property="og:locale" content="${escapeHtml(t.ogLocale)}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escapeHtml(t.title)}">
   <meta name="twitter:description" content="${escapeHtml(t.description)}">
-  <meta name="twitter:image" content="${SITE_ORIGIN}/assets/og-card.png">
+  <meta name="twitter:image" content="${ogImageUrl}">
   <link rel="icon" type="image/png" href="/assets/favicon.png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
   <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/assets/styles.css">
-  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>
+  <script type="application/ld+json">${serializeJsonLd(jsonLd)}</script>
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
@@ -103,7 +118,7 @@ function renderPage(t) {
 
   <header class="masthead">
     <div class="masthead-inner">
-      <a class="brand" href="${t.path}">
+      <a class="brand" href="${escapeHtml(t.path)}">
         <img class="brand-icon" src="/assets/logo.png" alt="" width="30" height="30">
         <span class="brand-name">Osko</span>
       </a>
@@ -112,15 +127,15 @@ function renderPage(t) {
         ${t.nav
           .map(
             (item, idx) =>
-              `<a href="${item.href}"${idx < 2 ? ' class="nav-hide-sm"' : ""}>${escapeHtml(item.label)}</a>`,
+              `<a href="${escapeHtml(item.href)}"${idx < 2 ? ' class="nav-hide-sm"' : ""}>${escapeHtml(item.label)}</a>`,
           )
           .join("\n        ")}
-        <a href="${REPO_URL}" target="_blank" rel="noopener">${escapeHtml(t.githubLabel)}</a>
+        <a href="${escapeHtml(REPO_URL)}" target="_blank" rel="noopener">${escapeHtml(t.githubLabel)}</a>
         <span class="lang-switch">
           ${
             t.key === "en"
-              ? `<span class="lang-active" aria-current="page">EN</span><span class="lang-sep">/</span><a href="${t.altPath}" hreflang="zh-Hans">${t.altLabel}</a>`
-              : `<a href="${t.altPath}" hreflang="en">${t.altLabel}</a><span class="lang-sep">/</span><span class="lang-active" aria-current="page">中文</span>`
+              ? `<span class="lang-active" aria-current="page">EN</span><span class="lang-sep">/</span><a href="${escapeHtml(t.altPath)}" hreflang="zh-Hans">${escapeHtml(t.altLabel)}</a>`
+              : `<a href="${escapeHtml(t.altPath)}" hreflang="en">${escapeHtml(t.altLabel)}</a><span class="lang-sep">/</span><span class="lang-active" aria-current="page">中文</span>`
           }
         </span>
       </nav>
@@ -150,11 +165,13 @@ function renderPage(t) {
               .map(
                 (tab, idx) => `<button
               type="button"
+              id="module-tab-${escapeHtml(tab.id)}"
               class="module-tab"
               role="tab"
               aria-selected="${idx === 0 ? "true" : "false"}"
+              aria-controls="module-stage-panel"
               tabindex="${idx === 0 ? "0" : "-1"}"
-              data-module-tab="${tab.id}"
+              data-module-tab="${escapeHtml(tab.id)}"
               data-caption="${escapeHtml(tab.caption)}"
               data-alt="${escapeHtml(tab.alt)}"
             >${escapeHtml(tab.label)}</button>`,
@@ -168,7 +185,14 @@ function renderPage(t) {
           </div>
         </div>
 
-        <div class="stage-frame" data-stage-frame data-plate-theme="light">
+        <div
+          id="module-stage-panel"
+          class="stage-frame"
+          role="tabpanel"
+          aria-labelledby="module-tab-${escapeHtml(firstTab.id)}"
+          data-stage-frame
+          data-plate-theme="light"
+        >
           <div class="stage-plate-wrap">
             <img
               class="stage-plate"
@@ -313,41 +337,53 @@ function renderPage(t) {
           <h3>${escapeHtml(t.architecture.cliHeading)}</h3>
           <p>${escapeHtml(t.architecture.cliLead)}</p>
           <div class="cli-tabs" role="tablist" aria-label="${t.key === "zh" ? "命令行示例" : "CLI commands"}">
-            ${Object.entries(cliMap)
+            ${cliEntries
               .map(
                 ([key, sample], idx) => `<button
               type="button"
+              id="cli-tab-${escapeHtml(key)}"
               class="cli-tab"
               role="tab"
               aria-selected="${idx === 0 ? "true" : "false"}"
-              data-cli-tab="${key}"
-              data-cmd="${escapeHtml(sample.cmd)}"
-              data-output="${escapeHtml(sample.output)}"
+              aria-controls="cli-panel-${escapeHtml(key)}"
+              tabindex="${idx === 0 ? "0" : "-1"}"
+              data-cli-tab="${escapeHtml(key)}"
             >osko ${escapeHtml(sample.label)}</button>`,
               )
               .join("\n            ")}
           </div>
         </div>
 
-        <div class="terminal-frame">
-          <div class="terminal-bar">
-            <span class="terminal-cmd" data-cli-cmd>${escapeHtml(initialCli.cmd)}</span>
-            <button
-              type="button"
-              class="copy-btn"
-              data-cli-copy
-              data-copy-text="${escapeHtml(initialCli.cmd)}"
-              data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-              data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-            >${escapeHtml(t.architecture.copyLabel)}</button>
-          </div>
-          <pre class="terminal-pre" data-cli-output>${escapeHtml(initialCli.output)}</pre>
+        <div class="cli-panels">
+          ${cliEntries
+            .map(
+              ([key, sample], idx) => `<div
+            id="cli-panel-${escapeHtml(key)}"
+            class="terminal-frame cli-panel"
+            role="tabpanel"
+            aria-labelledby="cli-tab-${escapeHtml(key)}"
+            data-cli-panel="${escapeHtml(key)}"${idx === 0 ? "" : " hidden"}
+          >
+            <div class="terminal-bar">
+              <span class="terminal-cmd">${escapeHtml(sample.cmd)}</span>
+              <button
+                type="button"
+                class="copy-btn"
+                data-copy-text="${escapeHtml(sample.cmd)}"
+                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
+                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
+              >${escapeHtml(t.architecture.copyLabel)}</button>
+            </div>
+            <pre class="terminal-pre">${escapeHtml(sample.output)}</pre>
+          </div>`,
+            )
+            .join("\n          ")}
         </div>
       </div>
     </section>
 
     <section id="install" class="install-section" aria-labelledby="install-heading">
-      <div class="section-header" style="margin-bottom: 0; border-bottom: 0; padding-bottom: 24px;">
+      <div class="section-header section-header--compact">
         <h2 id="install-heading" class="section-title">${escapeHtml(t.install.heading)}</h2>
       </div>
 
@@ -411,12 +447,13 @@ function renderPage(t) {
       ${t.footer.links
         .map(
           (l) =>
-            `<a href="${l.href}" target="_blank" rel="noopener">${escapeHtml(l.label)}</a>`,
+            `<a href="${escapeHtml(l.href)}" target="_blank" rel="noopener">${escapeHtml(l.label)}</a>`,
         )
         .join("\n      ")}
-      <a href="${t.altPath}">${escapeHtml(t.key === "en" ? "简体中文" : "English")}</a>
+      <a href="${escapeHtml(t.altPath)}">${escapeHtml(t.key === "en" ? "简体中文" : "English")}</a>
     </div>
   </footer>
+  <p class="sr-only" aria-live="polite" data-live-status></p>
 </body>
 </html>
 `;
@@ -436,13 +473,13 @@ const notFoundHtml = `<!doctype html>
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
-  <main class="sheet" style="padding: 96px 28px; max-width: 640px;">
-    <a class="brand" href="/" style="margin-bottom: 32px;">
+  <main class="sheet sheet--not-found">
+    <a class="brand brand--spaced" href="/">
       <img class="brand-icon" src="/assets/logo.png" alt="" width="30" height="30">
       <span class="brand-name">Osko</span>
     </a>
-    <h1 class="hero-title" style="font-size: 2.2rem; margin-bottom: 14px;">Page not found.</h1>
-    <p class="hero-lead" style="margin-bottom: 24px;">Only the English home page and Simplified Chinese overview live on this host.</p>
+    <h1 class="hero-title not-found-title">Page not found.</h1>
+    <p class="hero-lead not-found-lead">Only the English home page and Simplified Chinese overview live on this host.</p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="/">Go to English Home</a>
       <a class="btn btn-secondary" href="/zh/">前往简体中文页</a>
@@ -459,23 +496,24 @@ await writeFile(
 );
 
 const today = new Date().toISOString().slice(0, 10);
+const safeOrigin = escapeHtml(SITE_ORIGIN);
 await writeFile(
   "dist/sitemap.xml",
   `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>${SITE_ORIGIN}/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="${SITE_ORIGIN}/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="${SITE_ORIGIN}/zh/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}/"/>
+    <loc>${safeOrigin}/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="${safeOrigin}/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="${safeOrigin}/zh/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="${safeOrigin}/"/>
     <lastmod>${today}</lastmod>
   </url>
   <url>
-    <loc>${SITE_ORIGIN}/zh/</loc>
-    <xhtml:link rel="alternate" hreflang="en" href="${SITE_ORIGIN}/"/>
-    <xhtml:link rel="alternate" hreflang="zh-Hans" href="${SITE_ORIGIN}/zh/"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}/"/>
+    <loc>${safeOrigin}/zh/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="${safeOrigin}/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="${safeOrigin}/zh/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="${safeOrigin}/"/>
     <lastmod>${today}</lastmod>
   </url>
 </urlset>

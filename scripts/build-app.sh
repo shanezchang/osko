@@ -3,8 +3,8 @@ set -euo pipefail
 
 project="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 destination="${1:-$project/.build/app}"
-mkdir -p "$destination"
-destination="$(cd "$destination" && pwd)"
+mkdir -p -- "$destination"
+destination="$(cd -- "$destination" && pwd)"
 app="$destination/Osko.app"
 
 # 1. Build Rust daemon & CLI (release)

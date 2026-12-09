@@ -64,6 +64,7 @@ struct DaemonStatusView: View {
                     }
                     .buttonStyle(.glass)
                     .controlSize(.small)
+                    .disabled(store.daemonLaunching)
                 }
 
                 Button(L("Data Folder", "打开数据目录")) {
@@ -198,9 +199,10 @@ struct DaemonStatusView: View {
                         .padding(2)
                         .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.045)))
                     }
-                    Toggle("", isOn: $showMenuBarExtra)
+                    Toggle(L("Menu Bar Live Vitals", "菜单栏常驻指标"), isOn: $showMenuBarExtra)
                         .toggleStyle(.switch)
                         .labelsHidden()
+                        .accessibilityLabel(L("Menu Bar Live Vitals", "菜单栏常驻指标"))
                 }
             }
         }
@@ -281,6 +283,7 @@ struct DaemonStatusView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel(L("Copy \(item.cmd)", "复制命令 \(item.cmd)"))
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)

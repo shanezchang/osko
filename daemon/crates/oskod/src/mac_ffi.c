@@ -7,10 +7,12 @@
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <net/if.h>
 #include <net/route.h>
 #include <netinet/in.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,12 +112,14 @@ typedef struct {
     uint64_t disk_total_bytes;
     uint64_t disk_used_bytes;
     uint64_t disk_avail_bytes;
+    bool disk_ok;
 
     uint64_t net_in_bytes;
     uint64_t net_out_bytes;
     char net_interface[32];
     char net_ipv4[48];
     bool net_vpn_active;
+    bool net_ok;
 
     double power_watts;
     bool power_ok;
@@ -318,12 +322,18 @@ static CFDictionaryRef cf_dict_subdict(CFDictionaryRef dict, const char *key_c) 
 
 static bool cf_dict_str(CFDictionaryRef dict, const char *key_c, char *out_buf, size_t cap) {
     if (!dict || !out_buf || cap < 2) return false;
+    out_buf[0] = '\0';
     CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, key_c, kCFStringEncodingUTF8);
     if (!key) return false;
     CFTypeRef val = CFDictionaryGetValue(dict, key);
     CFRelease(key);
     if (!val || CFGetTypeID(val) != CFStringGetTypeID()) return false;
-    return CFStringGetCString((CFStringRef)val, out_buf, (CFIndex)cap, kCFStringEncodingUTF8);
+    if (!CFStringGetCString((CFStringRef)val, out_buf, (CFIndex)cap, kCFStringEncodingUTF8)) {
+        out_buf[0] = '\0';
+        return false;
+    }
+    out_buf[cap - 1] = '\0';
+    return true;
 }
 
 static void read_active_network_info(char *if_buf, size_t if_cap, char *ip_buf, size_t ip_cap, bool *vpn_active) {
@@ -383,13 +393,17 @@ static void read_disk_capacity(uint64_t *total_out, uint64_t *used_out, uint64_t
 RawHardwareInfo ls_read_hardware_info(void) {
     RawHardwareInfo info = {0};
 
-    size_t sz = sizeof(info.chip_name);
+    size_t sz = sizeof(info.chip_name) - 1;
     if (sysctlbyname("machdep.cpu.brand_string", info.chip_name, &sz, NULL, 0) != 0) {
         strlcpy(info.chip_name, "Apple Silicon", sizeof(info.chip_name));
+    } else {
+        info.chip_name[sizeof(info.chip_name) - 1] = '\0';
     }
-    sz = sizeof(info.model_id);
+    sz = sizeof(info.model_id) - 1;
     if (sysctlbyname("hw.model", info.model_id, &sz, NULL, 0) != 0) {
         strlcpy(info.model_id, "Mac", sizeof(info.model_id));
+    } else {
+        info.model_id[sizeof(info.model_id) - 1] = '\0';
     }
     struct timeval boottime = {0};
     sz = sizeof(boottime);
@@ -462,20 +476,24 @@ static bool smc_read_float(io_connect_t conn, const char *key, double *out_val) 
     in.key = smc_fourcc(key);
     in.data8 = 9; // kSMCGetKeyInfo
     size_t sz = sizeof(out);
-    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), &out, &sz) != KERN_SUCCESS || out.keyInfo.dataSize == 0) {
+    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), &out, &sz) != KERN_SUCCESS ||
+        sz != sizeof(out) || out.result != 0 || out.keyInfo.dataSize == 0) {
         return false;
     }
     uint32_t dt = out.keyInfo.dataType;
     uint32_t dsize = out.keyInfo.dataSize;
     in.keyInfo.dataSize = dsize;
     in.data8 = 5; // kSMCReadKey
+    memset(&out, 0, sizeof(out));
     sz = sizeof(out);
-    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), &out, &sz) != KERN_SUCCESS) {
+    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), &out, &sz) != KERN_SUCCESS ||
+        sz != sizeof(out) || out.result != 0) {
         return false;
     }
     if (dt == smc_fourcc("flt ") && dsize >= 4) {
         float f = 0.0f;
         memcpy(&f, out.bytes, 4);
+        if (!isfinite(f)) return false;
         *out_val = (double)f;
         return true;
     }
@@ -509,7 +527,7 @@ RawSmcInfo ls_read_smc(void) {
 
     // Fans
     double fnum = 0;
-    if (smc_read_float(conn, "FNum", &fnum) && fnum >= 1.0) {
+    if (smc_read_float(conn, "FNum", &fnum) && isfinite(fnum) && fnum >= 1.0 && fnum <= 16.0) {
         int n = (int)fnum;
         if (n > 4) n = 4;
         for (int i = 0; i < n; i++) {
@@ -517,12 +535,12 @@ RawSmcInfo ls_read_smc(void) {
             char kMn[5] = {'F', (char)('0' + i), 'M', 'n', 0};
             char kMx[5] = {'F', (char)('0' + i), 'M', 'x', 0};
             double rpm = 0, mn = 0, mx = 0;
-            if (smc_read_float(conn, kAc, &rpm)) {
-                smc_read_float(conn, kMn, &mn);
-                smc_read_float(conn, kMx, &mx);
-                out.fans[out.fan_count].rpm = rpm >= 0 ? rpm : 0;
-                out.fans[out.fan_count].min_rpm = mn >= 0 ? mn : 0;
-                out.fans[out.fan_count].max_rpm = mx > 0 ? mx : 5500.0;
+            if (smc_read_float(conn, kAc, &rpm) && isfinite(rpm)) {
+                if (!smc_read_float(conn, kMn, &mn) || !isfinite(mn)) mn = 0.0;
+                if (!smc_read_float(conn, kMx, &mx) || !isfinite(mx)) mx = 0.0;
+                out.fans[out.fan_count].rpm = rpm >= 0.0 ? rpm : 0.0;
+                out.fans[out.fan_count].min_rpm = mn >= 0.0 ? mn : 0.0;
+                out.fans[out.fan_count].max_rpm = mx > 0.0 ? mx : 5500.0;
                 out.fan_count++;
             }
         }
@@ -609,38 +627,54 @@ RawSmcInfo ls_read_smc(void) {
     return out;
 }
 
-static void read_network_totals(uint64_t *in_bytes, uint64_t *out_bytes) {
+static bool read_network_totals(uint64_t *in_bytes, uint64_t *out_bytes) {
     *in_bytes = 0;
     *out_bytes = 0;
     int mib[6] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
+    uint8_t *buf = NULL;
     size_t len = 0;
-    if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) return;
-    uint8_t *buf = (uint8_t *)malloc(len);
-    if (!buf) return;
-    if (sysctl(mib, 6, buf, &len, NULL, 0) != 0) {
-        free(buf);
-        return;
-    }
 
+    for (int attempt = 0; attempt < 4; attempt++) {
+        if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) return false;
+        size_t alloc_len = len + len / 4 + 4096;
+        buf = (uint8_t *)malloc(alloc_len);
+        if (!buf) return false;
+        len = alloc_len;
+        if (sysctl(mib, 6, buf, &len, NULL, 0) == 0) break;
+        int err = errno;
+        free(buf);
+        buf = NULL;
+        if (err != ENOMEM) return false;
+    }
+    if (!buf) return false;
+
+    // NET_RT_IFLIST2 interleaves RTM_IFINFO2 (if_msghdr2) and RTM_NEWADDR (ifa_msghdr, smaller than if_msghdr).
+    // All routing messages share the common 4-byte header: uint16_t msglen, uint8_t version, uint8_t type.
+    _Static_assert(offsetof(struct if_msghdr2, ifm_msglen) == 0, "unexpected ifm_msglen offset");
+    _Static_assert(offsetof(struct if_msghdr2, ifm_type) == 3, "unexpected ifm_type offset");
     size_t offset = 0;
-    while (offset + sizeof(struct if_msghdr) <= len) {
-        struct if_msghdr *hdr = (struct if_msghdr *)(buf + offset);
-        if (hdr->ifm_msglen == 0) break;
-        if (hdr->ifm_type == RTM_IFINFO2 && offset + sizeof(struct if_msghdr2) <= len) {
-            struct if_msghdr2 *msg = (struct if_msghdr2 *)(buf + offset);
-            if ((msg->ifm_flags & IFF_LOOPBACK) == 0) {
+    while (offset + 4 <= len) {
+        uint16_t msglen = 0;
+        memcpy(&msglen, buf + offset, sizeof(msglen));
+        uint8_t msgtype = buf[offset + 3];
+        if (msglen < 4 || offset + msglen > len) break;
+        if (msgtype == RTM_IFINFO2 && msglen >= sizeof(struct if_msghdr2)) {
+            struct if_msghdr2 msg;
+            memcpy(&msg, buf + offset, sizeof(msg));
+            if ((msg.ifm_flags & IFF_LOOPBACK) == 0) {
                 char ifname[IF_NAMESIZE + 1] = {0};
-                if (if_indextoname(msg->ifm_index, ifname) != NULL) {
+                if (if_indextoname(msg.ifm_index, ifname) != NULL) {
                     if (strncmp(ifname, "en", 2) == 0) {
-                        *in_bytes += msg->ifm_data.ifi_ibytes;
-                        *out_bytes += msg->ifm_data.ifi_obytes;
+                        *in_bytes += msg.ifm_data.ifi_ibytes;
+                        *out_bytes += msg.ifm_data.ifi_obytes;
                     }
                 }
             }
         }
-        offset += hdr->ifm_msglen;
+        offset += msglen;
     }
     free(buf);
+    return true;
 }
 
 RawVitals ls_read_vitals(void) {
@@ -702,8 +736,14 @@ RawVitals ls_read_vitals(void) {
             if (statsRef && CFGetTypeID(statsRef) == CFDictionaryGetTypeID()) {
                 CFDictionaryRef stats = (CFDictionaryRef)statsRef;
                 int64_t r = 0, w = 0;
-                if (cf_dict_i64(stats, "Bytes (Read)", &r) && r > 0) v.disk_read_bytes += (uint64_t)r;
-                if (cf_dict_i64(stats, "Bytes (Write)", &w) && w > 0) v.disk_write_bytes += (uint64_t)w;
+                if (cf_dict_i64(stats, "Bytes (Read)", &r) && r >= 0) {
+                    v.disk_read_bytes += (uint64_t)r;
+                    v.disk_ok = true;
+                }
+                if (cf_dict_i64(stats, "Bytes (Write)", &w) && w >= 0) {
+                    v.disk_write_bytes += (uint64_t)w;
+                    v.disk_ok = true;
+                }
             }
             if (statsRef) CFRelease(statsRef);
             IOObjectRelease(svc);
@@ -715,7 +755,7 @@ RawVitals ls_read_vitals(void) {
     read_disk_capacity(&v.disk_total_bytes, &v.disk_used_bytes, &v.disk_avail_bytes);
 
     // 3. Network via PF_ROUTE + active interface/IP/VPN detection
-    read_network_totals(&v.net_in_bytes, &v.net_out_bytes);
+    v.net_ok = read_network_totals(&v.net_in_bytes, &v.net_out_bytes);
     read_active_network_info(v.net_interface, sizeof(v.net_interface), v.net_ipv4, sizeof(v.net_ipv4), &v.net_vpn_active);
 
     // 4. Battery & System Power Telemetry via AppleSmartBattery
@@ -775,7 +815,7 @@ RawVitals ls_read_vitals(void) {
                 if (cf_dict_i64(props, "Voltage", &volt) &&
                     (cf_dict_i64(props, "InstantAmperage", &amp) || cf_dict_i64(props, "Amperage", &amp)) &&
                     volt > 0 && amp < 0) {
-                    v.power_watts = (double)volt * (double)(-amp) / 1000000.0;
+                    v.power_watts = (double)volt * (-(double)amp) / 1000000.0;
                     v.power_ok = true;
                 }
             }
@@ -855,11 +895,17 @@ void ls_free_processes(RawProcList list) {
 bool ls_proc_name(int32_t pid, char *buf, uint32_t cap) {
     if (!buf || cap < 2 || pid <= 0) return false;
     buf[0] = '\0';
-    return proc_name(pid, buf, cap) > 0 && buf[0] != '\0';
+    int ret = proc_name(pid, buf, cap);
+    buf[cap - 1] = '\0';
+    return ret > 0 && buf[0] != '\0';
 }
 
 bool ls_proc_path(int32_t pid, char *buf, uint32_t cap) {
-    return buf && cap >= PROC_PIDPATHINFO_MAXSIZE && proc_pidpath(pid, buf, cap) > 0;
+    if (!buf || cap < PROC_PIDPATHINFO_MAXSIZE || pid <= 0) return false;
+    buf[0] = '\0';
+    int ret = proc_pidpath(pid, buf, cap);
+    buf[cap - 1] = '\0';
+    return ret > 0 && buf[0] != '\0';
 }
 
 bool ls_proc_cwd(int32_t pid, char *buf, uint32_t cap) {
@@ -899,11 +945,18 @@ bool ls_proc_cmdline(int32_t pid, char *buf, uint32_t cap) {
     while (pos < size && parsed < argc && out_pos + 1 < cap) {
         const char *arg = raw + pos;
         size_t arg_len = strnlen(arg, size - pos);
+        if (parsed > 0 && out_pos + 1 < cap) buf[out_pos++] = ' ';
         if (arg_len == 0) {
-            pos++;
+            // Preserve empty argv[i] placeholder and MUST increment parsed so loop never reads into envp[].
+            if (out_pos + 2 < cap) {
+                buf[out_pos++] = '"';
+                buf[out_pos++] = '"';
+            }
+            buf[out_pos] = '\0';
+            pos += 1;
+            parsed++;
             continue;
         }
-        if (parsed > 0 && out_pos + 1 < cap) buf[out_pos++] = ' ';
         size_t copy_len = arg_len;
         if (out_pos + copy_len >= cap) copy_len = cap - 1 - out_pos;
         memcpy(buf + out_pos, arg, copy_len);

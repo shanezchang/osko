@@ -15,6 +15,7 @@ struct ProcessesView: View {
             ) {
                 if let group = store.selectedGroup {
                     ProcessInspectorPanel(store: store, group: group)
+                        .id(group.key)
                         .inspectorColumnWidth(min: 316, ideal: 348, max: 400)
                 }
             }
@@ -24,69 +25,75 @@ struct ProcessesView: View {
         let projection = store.processGroupsProjection
         let groups = projection.visible
         let totalCount = projection.totalCount
+        let compactColumns = store.selectedGroup != nil
+        let isQueryEmpty = store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let maxCpu = max(25.0, groups.map(\.cpu30s).max() ?? 25.0)
         let maxMem = max(UInt64(512 * 1_048_576), groups.map(\.memBytes).max() ?? 1)
 
         return VStack(spacing: 0) {
             // Pinned Floating Liquid Glass Controls Deck
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        TextField(L("Search app, process, PID, or port…", "搜索应用、进程名、PID 或端口…"), text: $store.searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                        if !store.searchText.isEmpty {
-                            Button {
-                                store.searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.tertiary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            TextField(L("Search app, process, PID, or port…", "搜索应用、进程名、PID 或端口…"), text: $store.searchText)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5))
+                            if !store.searchText.isEmpty {
+                                Button {
+                                    store.searchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(L("Clear search", "清除搜索"))
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6.5)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .frame(maxWidth: 276)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .frame(minWidth: 180, idealWidth: 240, maxWidth: 276)
 
-                    GlassSegmentedControl(
-                        items: ProcessCategoryFilter.allCases,
-                        selection: $store.categoryFilter,
-                        label: \.label
-                    )
+                        GlassSegmentedControl(
+                            items: ProcessCategoryFilter.allCases,
+                            selection: $store.categoryFilter,
+                            label: \.label
+                        )
 
-                    Spacer()
+                        Spacer(minLength: 4)
 
-                    Menu {
-                        ForEach(ProcessSortKey.allCases) { key in
-                            Button {
-                                store.processSort = key
-                            } label: {
-                                if store.processSort == key {
-                                    Label(L("Sort: \(key.label)", "按 \(key.label)"), systemImage: "checkmark")
-                                } else {
-                                    Text(L("Sort: \(key.label)", "按 \(key.label)"))
+                        Menu {
+                            ForEach(ProcessSortKey.allCases) { key in
+                                Button {
+                                    store.processSort = key
+                                } label: {
+                                    if store.processSort == key {
+                                        Label(L("Sort: \(key.label)", "按 \(key.label)"), systemImage: "checkmark")
+                                    } else {
+                                        Text(L("Sort: \(key.label)", "按 \(key.label)"))
+                                    }
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(L("By \(store.processSort.label)", "按 \(store.processSort.label)"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .contentShape(Capsule())
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(L("By \(store.processSort.label)", "按 \(store.processSort.label)"))
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .contentShape(Capsule())
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Capsule())
                 }
             }
             .padding(.horizontal, 18)
@@ -95,10 +102,12 @@ struct ProcessesView: View {
             // Column Header
             HStack(spacing: 10) {
                 Text(L("App", "应用")).frame(maxWidth: .infinity, alignment: .leading)
-                Text("CPU 30s").frame(width: 118, alignment: .trailing)
-                Text(L("Memory", "内存")).frame(width: 122, alignment: .trailing)
-                Text(L("Wakeups/s", "唤醒/s")).frame(width: 64, alignment: .trailing)
-                Text(L("Disk", "磁盘")).frame(width: 72, alignment: .trailing)
+                Text("CPU 30s").frame(width: compactColumns ? 96 : 118, alignment: .trailing)
+                Text(L("Memory", "内存")).frame(width: compactColumns ? 92 : 122, alignment: .trailing)
+                if !compactColumns {
+                    Text(L("Wakeups/s", "唤醒/s")).frame(width: 64, alignment: .trailing)
+                    Text(L("Disk", "磁盘")).frame(width: 72, alignment: .trailing)
+                }
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.tertiary)
@@ -114,6 +123,7 @@ struct ProcessesView: View {
                             group: group,
                             maxCpu: maxCpu,
                             maxMem: maxMem,
+                            compactColumns: compactColumns,
                             isSelected: store.selectedGroupKey == group.key,
                             onSelect: {
                                 if store.selectedGroupKey == group.key {
@@ -125,7 +135,7 @@ struct ProcessesView: View {
                         )
                     }
 
-                    if store.searchText.isEmpty && totalCount > 20 {
+                    if isQueryEmpty && totalCount > 20 {
                         HStack {
                             Spacer()
                             Button {
@@ -159,6 +169,7 @@ private struct ProcessGroupRow: View {
     let group: AppGroupDTO
     let maxCpu: Double
     let maxMem: UInt64
+    let compactColumns: Bool
     let isSelected: Bool
     let onSelect: () -> Void
 
@@ -199,45 +210,51 @@ private struct ProcessGroupRow: View {
 
                 // CPU 30s
                 HStack(spacing: 6) {
-                    MicroMetricBar(
-                        ratio: group.cpu30s / maxCpu,
-                        color: LoadTheme.cpuBarColor(percent: group.cpu30s, scheme: scheme),
-                        width: 48,
-                        height: 5
-                    )
+                    if !compactColumns {
+                        MicroMetricBar(
+                            ratio: group.cpu30s / maxCpu,
+                            color: LoadTheme.cpuBarColor(percent: group.cpu30s, scheme: scheme),
+                            width: 48,
+                            height: 5
+                        )
+                    }
                     Text(MetricFormat.percent(group.cpu30s))
                         .font(.system(size: 12, weight: group.cpu30s >= 20 ? .semibold : .regular, design: .monospaced))
                         .foregroundStyle(.primary)
                         .frame(width: 54, alignment: .trailing)
                 }
-                .frame(width: 118, alignment: .trailing)
+                .frame(width: compactColumns ? 96 : 118, alignment: .trailing)
 
                 // Memory
                 HStack(spacing: 6) {
-                    MicroMetricBar(
-                        ratio: Double(group.memBytes) / Double(maxMem),
-                        color: LoadTheme.memoryApp(scheme),
-                        width: 36,
-                        height: 5
-                    )
+                    if !compactColumns {
+                        MicroMetricBar(
+                            ratio: Double(group.memBytes) / Double(maxMem),
+                            color: LoadTheme.memoryApp(scheme),
+                            width: 36,
+                            height: 5
+                        )
+                    }
                     Text(MetricFormat.memory(group.memBytes, approximate: group.hasRss && group.footprintBytes == nil))
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .frame(width: 74, alignment: .trailing)
                 }
-                .frame(width: 122, alignment: .trailing)
+                .frame(width: compactColumns ? 92 : 122, alignment: .trailing)
 
-                // Wakeups/s
-                Text(group.wakeupsPerSec >= 1 ? String(format: "%.0f", group.wakeupsPerSec) : "—")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(group.wakeupsPerSec >= 300 ? LoadTheme.systemCPU(scheme) : .secondary)
-                    .frame(width: 64, alignment: .trailing)
+                if !compactColumns {
+                    // Wakeups/s
+                    Text(group.wakeupsPerSec >= 1 ? String(format: "%.0f", group.wakeupsPerSec) : "—")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(group.wakeupsPerSec >= 300 ? LoadTheme.systemCPU(scheme) : .secondary)
+                        .frame(width: 64, alignment: .trailing)
 
-                // Disk rate
-                Text(group.diskTotalBps >= 1024 ? MetricFormat.rate(group.diskTotalBps) : "—")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 72, alignment: .trailing)
+                    // Disk rate
+                    Text(group.diskTotalBps >= 1024 ? MetricFormat.rate(group.diskTotalBps) : "—")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 72, alignment: .trailing)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -256,6 +273,7 @@ private struct ProcessGroupRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { isOver in
             if isHovered != isOver {
                 isHovered = isOver
@@ -301,11 +319,12 @@ struct ProcessInspectorPanel: View {
                             .background(Circle().fill(Color.primary.opacity(0.06)))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L("Close inspector", "关闭检查器"))
                 }
 
                 GlassEffectContainer(spacing: 8) {
                     HStack(spacing: 8) {
-                        if group.canTerminate {
+                        if ProcessActions.canTerminateGroup(group) {
                             Button(L("Quit", "安全退出")) {
                                 store.terminateGroup(group, force: false)
                             }
@@ -425,7 +444,7 @@ struct ProcessInspectorPanel: View {
                                             .foregroundStyle(.tertiary)
                                     }
                                     Spacer()
-                                    if ProcessActions.canTerminate(pid: proc.pid, uid: proc.uid) {
+                                    if ProcessActions.canTerminate(pid: proc.pid, uid: proc.uid, name: proc.name, path: proc.path) {
                                         Button(L("Stop", "停止")) {
                                             pendingKillProcess = proc
                                         }
@@ -473,11 +492,11 @@ struct ProcessInspectorPanel: View {
         ) {
             if let proc = pendingKillProcess {
                 Button(L("Graceful Stop (SIGTERM)", "安全停止 (SIGTERM)")) {
-                    store.terminateProcess(pid: proc.pid, uid: proc.uid, name: proc.name, force: false)
+                    store.terminateProcess(pid: proc.pid, uid: proc.uid, startedUs: proc.startedUs, name: proc.name, path: proc.path, force: false)
                     pendingKillProcess = nil
                 }
                 Button(L("Force Quit (SIGKILL)", "强制结束 (SIGKILL)"), role: .destructive) {
-                    store.terminateProcess(pid: proc.pid, uid: proc.uid, name: proc.name, force: true)
+                    store.terminateProcess(pid: proc.pid, uid: proc.uid, startedUs: proc.startedUs, name: proc.name, path: proc.path, force: true)
                     pendingKillProcess = nil
                 }
             }

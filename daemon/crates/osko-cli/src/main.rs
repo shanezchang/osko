@@ -1,26 +1,33 @@
 use anyhow::{Context, Result, bail};
 use osko_core::db::TelemetryDb;
-use osko_core::models::{IpcRequest, IpcResponse, LiveSnapshot};
+use osko_core::models::{IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot};
 use osko_core::paths;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MAX_HOURS: i64 = 24 * 365;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lang {
     En,
     Zh,
 }
 
 impl Lang {
-    fn resolve(args: &[String]) -> Self {
-        let raw = parse_flag_str(args, "--lang")
-            .map(str::to_string)
-            .or_else(|| std::env::var("OSKO_LANG").ok());
-        match raw.as_deref().map(str::to_lowercase).as_deref() {
-            Some("zh") | Some("zh-cn") | Some("zh-hans") | Some("cn") => Lang::Zh,
-            _ => Lang::En,
+    fn from_str(raw: &str) -> Option<Self> {
+        match raw.to_ascii_lowercase().as_str() {
+            "en" | "en-us" | "english" => Some(Lang::En),
+            "zh" | "zh-cn" | "zh-hans" | "cn" => Some(Lang::Zh),
+            _ => None,
         }
+    }
+
+    fn from_env() -> Self {
+        std::env::var("OSKO_LANG")
+            .ok()
+            .and_then(|v| Self::from_str(v.trim()))
+            .unwrap_or(Lang::En)
     }
 
     fn t<'a>(self, en: &'a str, zh: &'a str) -> &'a str {
@@ -41,6 +48,305 @@ impl Lang {
             _ => raw,
         }
     }
+
+    fn incident_title(self, inc: &IncidentRecord) -> String {
+        if self == Lang::En {
+            return inc.title.clone();
+        }
+        let peak = if inc.peak_value.is_finite() {
+            inc.peak_value
+        } else {
+            0.0
+        };
+        match inc.kind.as_str() {
+            "cpu_spike" => format!("CPU 飙升 {:.0}%", peak),
+            "memory_pressure" => format!("内存压力过高 ({:.0}% 已用)", peak),
+            "swap_surge" => format!("Swap 激增至 {:.1} GiB", peak),
+            "disk_storm" => format!("高强度磁盘 I/O {:.0} MB/s", peak),
+            "thermal_throttle" => "触发温控降频".into(),
+            "wakeup_storm" => format!("高频唤醒 {:.0}/s", peak),
+            _ => inc.title.clone(),
+        }
+    }
+
+    fn incident_summary(self, inc: &IncidentRecord) -> String {
+        if self == Lang::En {
+            return inc.summary.clone();
+        }
+        let dur = (inc.end_ts - inc.start_ts).max(5);
+        let details: Option<serde_json::Value> = serde_json::from_str(&inc.details_json).ok();
+        match inc.kind.as_str() {
+            "cpu_spike" => {
+                let top = details
+                    .as_ref()
+                    .and_then(|d| d.get("top"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .take(2)
+                            .filter_map(|item| {
+                                let pair = item.as_array()?;
+                                Some(format!(
+                                    "{} {:.0}%",
+                                    pair.first()?.as_str()?,
+                                    pair.get(1)?.as_f64()?
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                if top.is_empty() {
+                    format!("持续 {dur}s")
+                } else {
+                    format!("持续 {dur}s · {top}")
+                }
+            }
+            "memory_pressure" => {
+                let top = details
+                    .as_ref()
+                    .and_then(|d| d.get("top_gb"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .take(2)
+                            .filter_map(|item| {
+                                let pair = item.as_array()?;
+                                Some(format!(
+                                    "{} {:.1}G",
+                                    pair.first()?.as_str()?,
+                                    pair.get(1)?.as_f64()?
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                if top.is_empty() {
+                    inc.summary.clone()
+                } else {
+                    format!("主要占用: {top}")
+                }
+            }
+            "swap_surge" => {
+                let delta_mb = details
+                    .as_ref()
+                    .and_then(|d| d.get("delta_mb"))
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite() && *v > 0.0);
+                let app = inc.primary_app_name.as_deref().unwrap_or("未知应用");
+                if let Some(mb) = delta_mb {
+                    let window_str = details
+                        .as_ref()
+                        .and_then(|d| d.get("elapsed_secs"))
+                        .and_then(|v| v.as_i64())
+                        .map(|s| {
+                            if s >= 60 {
+                                format!("{} 分钟", (s + 30) / 60)
+                            } else {
+                                format!("{s} 秒")
+                            }
+                        })
+                        .unwrap_or_else(|| "5 分钟".into());
+                    format!("{window_str}内 +{mb:.0} MiB · 主要应用: {app}")
+                } else {
+                    format!("主要应用: {app}")
+                }
+            }
+            "disk_storm" => format!(
+                "持续 {dur}s · 主要来源: {}",
+                inc.primary_app_name.as_deref().unwrap_or("系统 I/O")
+            ),
+            "thermal_throttle" => format!(
+                "持续 {dur}s · 主要负载: {}",
+                inc.primary_app_name.as_deref().unwrap_or("高负载任务")
+            ),
+            "wakeup_storm" => format!(
+                "{} 频繁唤醒 CPU",
+                inc.primary_app_name.as_deref().unwrap_or("未知应用")
+            ),
+            _ => inc.summary.clone(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TopSort {
+    Cpu,
+    Memory,
+    Wakeups,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Status,
+    Why { hours: i64 },
+    Top { by: TopSort, limit: usize },
+    Leaks { hours: i64, limit: usize },
+    Dev,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedCli {
+    action: CliAction,
+    json: bool,
+    lang: Lang,
+}
+
+fn take_opt_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    inline: Option<&'a str>,
+    flag: &str,
+) -> std::result::Result<&'a str, String> {
+    if let Some(val) = inline {
+        if val.is_empty() {
+            return Err(format!("missing value for {flag}"));
+        }
+        return Ok(val);
+    }
+    let Some(next) = args.get(*idx + 1) else {
+        return Err(format!("missing value for {flag}"));
+    };
+    if next.starts_with('-') {
+        return Err(format!("missing value for {flag} (got '{next}')"));
+    }
+    *idx += 1;
+    Ok(next.as_str())
+}
+
+fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<ParsedCli, String> {
+    let mut json = false;
+    let mut lang = default_lang;
+    let mut help = false;
+    let mut command: Option<String> = None;
+    let mut hours: Option<i64> = None;
+    let mut limit: Option<i64> = None;
+    let mut by: Option<TopSort> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline_val) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with('-') => (k, Some(v)),
+            _ => (arg, None),
+        };
+
+        match flag {
+            "-h" | "--help" => {
+                help = true;
+            }
+            "--json" => {
+                if inline_val.is_some() {
+                    return Err("--json does not take a value".into());
+                }
+                json = true;
+            }
+            "--lang" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--lang")?;
+                lang = Lang::from_str(val)
+                    .ok_or_else(|| format!("invalid --lang '{val}' (expected en or zh)"))?;
+            }
+            "--hours" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--hours")?;
+                let parsed = val
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid --hours '{val}' (expected positive integer)"))?;
+                if parsed < 1 {
+                    return Err(format!("invalid --hours '{val}' (must be >= 1)"));
+                }
+                hours = Some(parsed.clamp(1, MAX_HOURS));
+            }
+            "--limit" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--limit")?;
+                let parsed = val
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid --limit '{val}' (expected positive integer)"))?;
+                if parsed < 1 {
+                    return Err(format!("invalid --limit '{val}' (must be >= 1)"));
+                }
+                limit = Some(parsed);
+            }
+            "--by" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--by")?;
+                by = Some(match val.to_ascii_lowercase().as_str() {
+                    "cpu" => TopSort::Cpu,
+                    "mem" | "memory" => TopSort::Memory,
+                    "wakeups" | "energy" => TopSort::Wakeups,
+                    _ => {
+                        return Err(format!(
+                            "invalid --by '{val}' (expected cpu, mem, or wakeups)"
+                        ));
+                    }
+                });
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown flag: {other}"));
+            }
+            positional => {
+                if command.is_none() {
+                    command = Some(positional.to_string());
+                } else {
+                    return Err(format!("unexpected positional argument: {positional}"));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if help || command.as_deref() == Some("help") {
+        return Ok(ParsedCli {
+            action: CliAction::Help,
+            json,
+            lang,
+        });
+    }
+
+    let cmd = command.as_deref().unwrap_or("status");
+    let action = match cmd {
+        "status" => {
+            if hours.is_some() || limit.is_some() || by.is_some() {
+                return Err("status does not accept --hours, --limit, or --by".into());
+            }
+            CliAction::Status
+        }
+        "why" => {
+            if limit.is_some() || by.is_some() {
+                return Err("why does not accept --limit or --by".into());
+            }
+            CliAction::Why {
+                hours: hours.unwrap_or(24).clamp(1, MAX_HOURS),
+            }
+        }
+        "top" => {
+            if hours.is_some() {
+                return Err("top does not accept --hours".into());
+            }
+            CliAction::Top {
+                by: by.unwrap_or(TopSort::Cpu),
+                limit: limit.unwrap_or(15).clamp(1, 100) as usize,
+            }
+        }
+        "leaks" => {
+            if by.is_some() {
+                return Err("leaks does not accept --by".into());
+            }
+            CliAction::Leaks {
+                hours: hours.unwrap_or(6).clamp(1, MAX_HOURS),
+                limit: limit.unwrap_or(15).clamp(1, 50) as usize,
+            }
+        }
+        "dev" => {
+            if hours.is_some() || limit.is_some() || by.is_some() {
+                return Err("dev does not accept --hours, --limit, or --by".into());
+            }
+            CliAction::Dev
+        }
+        other => return Err(format!("unknown command: {other}")),
+    };
+
+    Ok(ParsedCli { action, json, lang })
 }
 
 fn now_unix_ts() -> i64 {
@@ -134,50 +440,27 @@ fn fmt_duration(secs: u64) -> String {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let json_mode = args.iter().any(|a| a == "--json");
-    let lang = Lang::resolve(&args);
-    let cmd = args
-        .first()
-        .map(String::as_str)
-        .filter(|s| !s.starts_with('-'))
-        .unwrap_or("status");
-
-    match cmd {
-        "status" => cmd_status(json_mode, lang),
-        "why" => {
-            let hours = parse_flag_i64(&args, "--hours").unwrap_or(24).max(1);
-            cmd_why(hours, json_mode, lang)
-        }
-        "top" => {
-            let by = parse_flag_str(&args, "--by").unwrap_or("cpu");
-            let limit = parse_flag_i64(&args, "--limit").unwrap_or(15).clamp(1, 100) as usize;
-            cmd_top(by, limit, json_mode, lang)
-        }
-        "leaks" => {
-            let hours = parse_flag_i64(&args, "--hours").unwrap_or(6).max(1);
-            let limit = parse_flag_i64(&args, "--limit").unwrap_or(15).clamp(1, 50) as usize;
-            cmd_leaks(hours, limit, json_mode, lang)
-        }
-        "dev" => cmd_dev(json_mode, lang),
-        "help" | "--help" | "-h" => {
-            print_help(lang);
-            Ok(())
-        }
-        other => {
-            eprintln!("Unknown command: {other}");
-            print_help(lang);
+    let default_lang = Lang::from_env();
+    let parsed = match parse_cli_args(&args, default_lang) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            print_help(default_lang);
             std::process::exit(2);
         }
+    };
+
+    match parsed.action {
+        CliAction::Status => cmd_status(parsed.json, parsed.lang),
+        CliAction::Why { hours } => cmd_why(hours, parsed.json, parsed.lang),
+        CliAction::Top { by, limit } => cmd_top(by, limit, parsed.json, parsed.lang),
+        CliAction::Leaks { hours, limit } => cmd_leaks(hours, limit, parsed.json, parsed.lang),
+        CliAction::Dev => cmd_dev(parsed.json, parsed.lang),
+        CliAction::Help => {
+            print_help(parsed.lang);
+            Ok(())
+        }
     }
-}
-
-fn parse_flag_str<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    let pos = args.iter().position(|a| a == flag)?;
-    args.get(pos + 1).map(String::as_str)
-}
-
-fn parse_flag_i64(args: &[String], flag: &str) -> Option<i64> {
-    parse_flag_str(args, flag)?.parse::<i64>().ok()
 }
 
 fn print_help(lang: Lang) {
@@ -322,10 +605,15 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 fmt_bytes(h.swap_used)
             );
             println!("GPU:    {gpu_str} (Temp {gpu_temp})  Fans: {fans_str}");
-            let adapter_str = hw
-                .adapter_watts
-                .map(|w| format!("{w}W Adapter"))
-                .unwrap_or_else(|| "Battery".into());
+            let adapter_str = if h.external_power == Some(false) {
+                "Battery".into()
+            } else if let Some(w) = hw.adapter_watts {
+                format!("{w}W Adapter")
+            } else if h.battery_pct.is_none() {
+                "AC Power".into()
+            } else {
+                "Battery".into()
+            };
             let batt_str = h
                 .battery_pct
                 .map(|b| {
@@ -377,10 +665,15 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 fmt_bytes(h.swap_used)
             );
             println!("GPU:   {gpu_str} (温度 {gpu_temp})  风扇: {fans_str}");
-            let adapter_str = hw
-                .adapter_watts
-                .map(|w| format!("{w}W 适配器"))
-                .unwrap_or_else(|| "电池".into());
+            let adapter_str = if h.external_power == Some(false) {
+                "电池".into()
+            } else if let Some(w) = hw.adapter_watts {
+                format!("{w}W 适配器")
+            } else if h.battery_pct.is_none() {
+                "外接电源".into()
+            } else {
+                "电池".into()
+            };
             let batt_str = h
                 .battery_pct
                 .map(|b| {
@@ -423,7 +716,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
 
 fn cmd_why(hours: i64, json_mode: bool, lang: Lang) -> Result<()> {
     let now = now_unix_ts();
-    let from = now - hours * 3600;
+    let from = now.saturating_sub(hours.saturating_mul(3600));
     let db = TelemetryDb::open_ro(&paths::db_path())?;
     let incidents = db.query_recent_incidents(from, 15)?;
     let growth = db.query_memory_growth(now - 3600, now, 5)?;
@@ -459,19 +752,21 @@ fn cmd_why(hours: i64, json_mode: bool, lang: Lang) -> Result<()> {
         }
         for inc in &incidents {
             let ago = fmt_duration((now - inc.end_ts).max(0) as u64);
+            let title = lang.incident_title(inc);
+            let summary = lang.incident_summary(inc);
             match lang {
                 Lang::En => println!(
                     "  [{:<8}] {:<24} {} ({} ago)",
                     inc.severity.to_uppercase(),
-                    inc.title,
-                    inc.summary,
+                    title,
+                    summary,
                     ago
                 ),
                 Lang::Zh => println!(
                     "  [{:<8}] {:<24} {} (约 {} 前)",
                     inc.severity.to_uppercase(),
-                    inc.title,
-                    inc.summary,
+                    title,
+                    summary,
                     ago
                 ),
             }
@@ -542,14 +837,14 @@ fn cmd_why(hours: i64, json_mode: bool, lang: Lang) -> Result<()> {
     Ok(())
 }
 
-fn cmd_top(by: &str, limit: usize, json_mode: bool, lang: Lang) -> Result<()> {
+fn cmd_top(by: TopSort, limit: usize, json_mode: bool, lang: Lang) -> Result<()> {
     let mut snap = fetch_live(lang)?;
     match by {
-        "mem" | "memory" => snap.groups.sort_by_key(|a| std::cmp::Reverse(a.mem_bytes)),
-        "wakeups" | "energy" => snap
+        TopSort::Memory => snap.groups.sort_by_key(|a| std::cmp::Reverse(a.mem_bytes)),
+        TopSort::Wakeups => snap
             .groups
             .sort_by(|a, b| b.wakeups_per_sec.total_cmp(&a.wakeups_per_sec)),
-        _ => snap
+        TopSort::Cpu => snap
             .groups
             .sort_by(|a, b| b.cpu_30s.total_cmp(&a.cpu_30s)),
     }
@@ -596,8 +891,9 @@ fn cmd_top(by: &str, limit: usize, json_mode: bool, lang: Lang) -> Result<()> {
 
 fn cmd_leaks(hours: i64, limit: usize, json_mode: bool, lang: Lang) -> Result<()> {
     let now = now_unix_ts();
+    let from = now.saturating_sub(hours.saturating_mul(3600));
     let db = TelemetryDb::open_ro(&paths::db_path())?;
-    let rows = db.query_memory_growth(now - hours * 3600, now, limit)?;
+    let rows = db.query_memory_growth(from, now, limit)?;
 
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -692,13 +988,56 @@ fn cmd_dev(json_mode: bool, lang: Lang) -> Result<()> {
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (idx, ch) in s.chars().enumerate() {
-        if idx >= max_chars.saturating_sub(1) {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
+    if max_chars == 0 {
+        return String::new();
     }
-    if out.is_empty() { s.to_string() } else { out }
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn cli_parser_supports_help_leading_flags_and_rejects_invalid() {
+        let h = parse_cli_args(&s(&["--help"]), Lang::En).unwrap();
+        assert_eq!(h.action, CliAction::Help);
+
+        let h2 = parse_cli_args(&s(&["top", "-h"]), Lang::En).unwrap();
+        assert_eq!(h2.action, CliAction::Help);
+
+        let leading = parse_cli_args(&s(&["--json", "--lang=zh", "top", "--by=mem", "--limit", "20"]), Lang::En).unwrap();
+        assert!(leading.json);
+        assert_eq!(leading.lang, Lang::Zh);
+        assert_eq!(leading.action, CliAction::Top { by: TopSort::Memory, limit: 20 });
+
+        let huge = parse_cli_args(&s(&["why", "--hours", "999999999"]), Lang::En).unwrap();
+        assert_eq!(huge.action, CliAction::Why { hours: MAX_HOURS });
+
+        assert!(parse_cli_args(&s(&["top", "--by", "--json"]), Lang::En).is_err());
+        assert!(parse_cli_args(&s(&["top", "--by", "bogus"]), Lang::En).is_err());
+        assert!(parse_cli_args(&s(&["status", "--unknown"]), Lang::En).is_err());
+    }
+
+    #[test]
+    fn truncate_str_preserves_exact_width_and_handles_edge_cases() {
+        assert_eq!(truncate_str("Exact16CharNames", 16), "Exact16CharNames");
+        assert_eq!(truncate_str("Exact16CharNames!", 16), "Exact16CharName…");
+        assert_eq!(truncate_str("A", 1), "A");
+        assert_eq!(truncate_str("AB", 1), "…");
+        assert_eq!(truncate_str("ABC", 0), "");
+    }
 }

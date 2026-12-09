@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 
 const distRoot = resolve("dist");
 const port = Number(process.env.PORT || 4321);
@@ -20,13 +20,22 @@ const MIME = {
 };
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
-  let relPath = decodeURIComponent(url.pathname);
+  let relPath;
+  try {
+    const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+    relPath = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad Request");
+    return;
+  }
+
   if (relPath.endsWith("/")) relPath += "index.html";
   const filePath = resolve(distRoot, `.${relPath}`);
+  const relToRoot = relative(distRoot, filePath);
 
-  if (!filePath.startsWith(distRoot)) {
-    res.writeHead(403);
+  if (relToRoot.startsWith("..") || isAbsolute(relToRoot)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Forbidden");
     return;
   }

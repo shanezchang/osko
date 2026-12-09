@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0)"
+        description: "Existing release tag (e.g. v1.3.0)"
         required: true
         type: string
 
@@ -20,18 +20,50 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Resolve release tag
+      - name: Resolve and validate release tag & version parity
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.tag }}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="$INPUT_TAG"
           else
-            TAG="${GITHUB_REF_NAME}"
+            TAG="$GITHUB_REF_NAME"
           fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag format: '$TAG' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if ! git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag '$TAG' does not exist in git; create and push the tag first." >&2
+              exit 1
+            fi
+            git checkout --detach "refs/tags/$TAG"
+          fi
+
+          VER="${TAG#v}"
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          CARGO_VER="$(sed -nE 's/^version = "([^"]+)"/\1/p' daemon/Cargo.toml | head -n1)"
+          SITE_VER="$(sed -nE 's/^export const VERSION = "([^"]+)";/\1/p' site/content.mjs | head -n1)"
+
+          if [[ "$PLIST_VER" != "$VER" || "$CARGO_VER" != "$VER" || "$SITE_VER" != "$VER" ]]; then
+            echo "Version mismatch for tag $TAG:" >&2
+            echo "  Resources/Info.plist: $PLIST_VER" >&2
+            echo "  daemon/Cargo.toml:    $CARGO_VER" >&2
+            echo "  site/content.mjs:     $SITE_VER" >&2
+            exit 1
+          fi
+
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Run Rust & Swift tests
@@ -40,20 +72,22 @@ jobs:
           swift test
 
       - name: Build DMG & ZIP installer
-        run: ./scripts/package-release.sh "${{ steps.meta.outputs.tag }}"
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: ./scripts/package-release.sh "$RELEASE_TAG"
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; skipping overwrite."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; skipping overwrite."
           else
-            gh release create "$TAG" \
-              dist/Osko-*.dmg \
-              dist/Osko-*.zip \
-              dist/SHA256SUMS.txt \
-              --title "Osko ${TAG}" \
+            gh release create "$RELEASE_TAG" \
+              "dist/Osko-${RELEASE_TAG}-arm64.dmg" \
+              "dist/Osko-${RELEASE_TAG}-arm64.zip" \
+              "dist/SHA256SUMS.txt" \
+              --title "Osko ${RELEASE_TAG}" \
               --generate-notes
           fi

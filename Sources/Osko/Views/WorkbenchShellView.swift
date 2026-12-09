@@ -44,7 +44,7 @@ struct WorkbenchShellView: View {
                         Button {
                             Task {
                                 await store.refreshLive()
-                                await store.refreshHistorical(force: true)
+                                store.scheduleHistoricalRefresh(force: true)
                             }
                         } label: {
                             Image(systemName: "arrow.clockwise")
@@ -92,12 +92,12 @@ private struct ToolbarTelemetryButton: View {
 
     var body: some View {
         Button {
-            store.selectSection(.silicon)
+            store.selectSection(store.daemonConnected ? .silicon : .daemon)
         } label: {
-            if let host = store.liveSnapshot?.host {
+            if store.daemonConnected, let host = store.liveSnapshot?.host {
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme))
+                        .fill(LoadTheme.userCPU(scheme))
                         .frame(width: 6, height: 6)
                     Text("CPU \(MetricFormat.percent(host.cpuTotal, decimals: 0))")
                     if let ct = host.cpuTempC {
@@ -116,10 +116,24 @@ private struct ToolbarTelemetryButton: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .contentShape(Capsule())
+            } else {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(LoadTheme.systemCPU(scheme))
+                        .frame(width: 6, height: 6)
+                    Text(L("Daemon Offline", "后台未运行"))
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .contentShape(Capsule())
             }
         }
         .buttonStyle(.plain)
-        .help(L("Inspect Apple Silicon & thermals", "查看芯片与温度详情"))
+        .help(store.daemonConnected
+              ? L("Inspect Apple Silicon & thermals", "查看芯片与温度详情")
+              : L("Configure background daemon", "前往配置后台采集服务"))
     }
 }
 

@@ -111,35 +111,45 @@ struct SiliconView: View {
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, minHeight: 110)
                 } else {
-                    HStack(alignment: .top, spacing: 16) {
-                        if !eCores.isEmpty {
-                            clusterBox(
-                                title: L("Efficiency", "能效核"),
-                                subtitle: L(
-                                    "Avg \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))",
-                                    "均值 \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))"
-                                ),
-                                cores: eCores,
-                                labelPrefix: "E",
-                                primaryColor: LoadTheme.efficiencyCore(scheme)
-                            )
-                            .frame(width: max(210, CGFloat(eCores.count) * 80 + 50))
-                        }
+                    let eRatio: CGFloat = {
+                        guard !eCores.isEmpty, !pCores.isEmpty else { return 1.0 }
+                        let eff = CGFloat(eCores.count)
+                        let perf = CGFloat(min(pCores.count, 12))
+                        return max(0.22, min(0.45, eff / (eff + perf)))
+                    }()
+                    GeometryReader { geo in
+                        let availW = max(200, geo.size.width - (eCores.isEmpty || pCores.isEmpty ? 0 : 14))
+                        HStack(alignment: .top, spacing: 14) {
+                            if !eCores.isEmpty {
+                                clusterBox(
+                                    title: L("Efficiency", "能效核"),
+                                    subtitle: L(
+                                        "Avg \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))",
+                                        "均值 \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))"
+                                    ),
+                                    cores: eCores,
+                                    labelPrefix: "E",
+                                    primaryColor: LoadTheme.efficiencyCore(scheme)
+                                )
+                                .frame(width: pCores.isEmpty ? availW : max(172, availW * eRatio))
+                            }
 
-                        if !pCores.isEmpty {
-                            clusterBox(
-                                title: L("Performance", "性能核"),
-                                subtitle: L(
-                                    "\(pCores.count) cores · Avg \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))",
-                                    "\(pCores.count) 核 · 均值 \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))"
-                                ),
-                                cores: pCores,
-                                labelPrefix: "P",
-                                primaryColor: LoadTheme.userCPU(scheme)
-                            )
-                            .frame(maxWidth: .infinity)
+                            if !pCores.isEmpty {
+                                clusterBox(
+                                    title: L("Performance", "性能核"),
+                                    subtitle: L(
+                                        "\(pCores.count) cores · Avg \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))",
+                                        "\(pCores.count) 核 · 均值 \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))"
+                                    ),
+                                    cores: pCores,
+                                    labelPrefix: "P",
+                                    primaryColor: LoadTheme.userCPU(scheme)
+                                )
+                                .frame(maxWidth: .infinity)
+                            }
                         }
                     }
+                    .frame(height: pCores.count > 12 ? 320 : 190)
                 }
             }
         }
@@ -165,46 +175,61 @@ struct SiliconView: View {
                     .lineLimit(1)
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(Array(cores.enumerated()), id: \.element.id) { localIdx, core in
-                    let userRatio = max(0, min(1, core.user / 100.0))
-                    let sysRatio = max(0, min(1 - userRatio, core.system / 100.0))
-                    let isHot = core.total >= 85.0
+            let rows: [[(Int, CoreLoadDTO)]] = {
+                let indexed = Array(cores.enumerated())
+                if indexed.count <= 12 { return [indexed] }
+                let split = (indexed.count + 1) / 2
+                return [Array(indexed.prefix(split)), Array(indexed.dropFirst(split))]
+            }()
+            let barHeight: CGFloat = rows.count > 1 ? 82 : 108
 
-                    VStack(spacing: 5) {
-                        Text("\(Int(core.total.rounded()))%")
-                            .font(.system(size: 10.5, weight: isHot ? .bold : .medium, design: .monospaced))
-                            .foregroundStyle(isHot ? LoadTheme.systemCPU(scheme) : .secondary)
+            VStack(spacing: 10) {
+                ForEach(0..<rows.count, id: \.self) { rowIdx in
+                    HStack(alignment: .bottom, spacing: cores.count > 8 ? 5 : 8) {
+                        ForEach(rows[rowIdx], id: \.1.id) { localIdx, core in
+                            let userRatio = max(0, min(1, core.user / 100.0))
+                            let sysRatio = max(0, min(1 - userRatio, core.system / 100.0))
+                            let isHot = core.total >= 85.0
 
-                        GeometryReader { geo in
-                            let h = geo.size.height
-                            ZStack(alignment: .bottom) {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.primary.opacity(scheme == .dark ? 0.07 : 0.055))
+                            VStack(spacing: 5) {
+                                Text("\(Int(core.total.rounded()))%")
+                                    .font(.system(size: cores.count > 8 ? 9.5 : 10.5, weight: isHot ? .bold : .medium, design: .monospaced))
+                                    .foregroundStyle(isHot ? LoadTheme.systemCPU(scheme) : .secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
 
-                                VStack(spacing: 0) {
-                                    Spacer(minLength: 0)
-                                    if sysRatio > 0.005 {
-                                        Rectangle()
-                                            .fill(LoadTheme.systemCPU(scheme))
-                                            .frame(height: max(2, h * sysRatio))
-                                    }
-                                    if userRatio > 0.005 {
-                                        Rectangle()
-                                            .fill(primaryColor)
-                                            .frame(height: max(2, h * userRatio))
+                                GeometryReader { geo in
+                                    let h = geo.size.height
+                                    ZStack(alignment: .bottom) {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color.primary.opacity(scheme == .dark ? 0.07 : 0.055))
+
+                                        VStack(spacing: 0) {
+                                            Spacer(minLength: 0)
+                                            if sysRatio > 0.005 {
+                                                Rectangle()
+                                                    .fill(LoadTheme.systemCPU(scheme))
+                                                    .frame(height: max(2, h * sysRatio))
+                                            }
+                                            if userRatio > 0.005 {
+                                                Rectangle()
+                                                    .fill(primaryColor)
+                                                    .frame(height: max(2, h * userRatio))
+                                            }
+                                        }
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     }
                                 }
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                        }
-                        .frame(height: 108)
+                                .frame(height: barHeight)
 
-                        Text("\(labelPrefix)\(localIdx)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                                Text("\(labelPrefix)\(localIdx)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
                 }
             }
         }

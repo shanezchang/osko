@@ -2,38 +2,81 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { analyticsAllowed, sanitizeEvent } from "./analytics.js";
 
-test("analyticsAllowed permits only production HTTPS without DNT/GPC", () => {
+test("analyticsAllowed permits only production HTTPS public routes without DNT/GPC", () => {
   assert.equal(
     analyticsAllowed(
-      { hostname: "osko-mac.vercel.app", protocol: "https:" },
+      { origin: "https://osko-mac.vercel.app", pathname: "/" },
       { doNotTrack: null, globalPrivacyControl: false },
     ),
     true,
   );
   assert.equal(
     analyticsAllowed(
-      { hostname: "osko-mac.vercel.app", protocol: "https:" },
-      { doNotTrack: "1", globalPrivacyControl: false },
+      { origin: "https://osko-mac.vercel.app", pathname: "/zh/" },
+      { doNotTrack: null, globalPrivacyControl: false },
     ),
-    false,
+    true,
   );
   assert.equal(
     analyticsAllowed(
-      { hostname: "osko-mac.vercel.app", protocol: "https:" },
-      { doNotTrack: null, globalPrivacyControl: true },
-    ),
-    false,
-  );
-  assert.equal(
-    analyticsAllowed(
-      { hostname: "osko-mac-git-main.vercel.app", protocol: "https:" },
+      { origin: "https://osko-mac.vercel.app", pathname: "/index.html" },
       { doNotTrack: null, globalPrivacyControl: false },
     ),
     false,
   );
   assert.equal(
     analyticsAllowed(
-      { hostname: "localhost", protocol: "http:" },
+      { origin: "https://osko-mac.vercel.app:8443", pathname: "/" },
+      { doNotTrack: null, globalPrivacyControl: false },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "https://osko-mac.vercel.app", pathname: "/" },
+      { doNotTrack: "1", globalPrivacyControl: false },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "https://osko-mac.vercel.app", pathname: "/" },
+      { doNotTrack: "yes", globalPrivacyControl: false },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "https://osko-mac.vercel.app", pathname: "/" },
+      { doNotTrack: null, msDoNotTrack: "1", globalPrivacyControl: false },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "https://osko-mac.vercel.app", pathname: "/" },
+      { doNotTrack: null, globalPrivacyControl: false },
+      { doNotTrack: "1" },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "https://osko-mac.vercel.app", pathname: "/" },
+      { doNotTrack: null, globalPrivacyControl: true },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "https://osko-mac-git-main.vercel.app", pathname: "/" },
+      { doNotTrack: null, globalPrivacyControl: false },
+    ),
+    false,
+  );
+  assert.equal(
+    analyticsAllowed(
+      { origin: "http://localhost:4321", pathname: "/" },
       { doNotTrack: null, globalPrivacyControl: false },
     ),
     false,

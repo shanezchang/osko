@@ -649,25 +649,31 @@ public struct IncidentDTO: Codable, Sendable, Identifiable, Equatable {
         }
     }
 
+    private static func safeRoundedInt(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let clamped = max(Double(Int.min / 2), min(Double(Int.max / 2), value.rounded()))
+        return Int(clamped)
+    }
+
     @MainActor
     public var localizedTitle: String {
         switch kind {
         case "cpu_spike":
-            let v = Int(peakValue.rounded())
+            let v = Self.safeRoundedInt(peakValue)
             return L("CPU Spike \(v)%", "CPU 高负载 \(v)%")
         case "memory_pressure":
-            let v = Int(peakValue.rounded())
+            let v = Self.safeRoundedInt(peakValue)
             return L("Memory Pressure (\(v)% used)", "内存压力偏高（已用 \(v)%）")
         case "swap_surge":
-            let v = String(format: "%.1f", peakValue)
+            let v = String(format: "%.1f", peakValue.isFinite ? peakValue : 0)
             return L("Swap Grew to \(v) GiB", "Swap 增长至 \(v) GiB")
         case "disk_storm":
-            let v = Int(peakValue.rounded())
+            let v = Self.safeRoundedInt(peakValue)
             return L("Heavy Disk I/O \(v) MB/s", "磁盘高负载 \(v) MB/s")
         case "thermal_throttle":
             return L("Thermal Throttling", "系统触发温控降频")
         case "wakeup_storm":
-            let v = Int(peakValue.rounded())
+            let v = Self.safeRoundedInt(peakValue)
             return L("High Wakeups \(v)/s", "高频唤醒 \(v)/s")
         default:
             return title
@@ -681,21 +687,40 @@ public struct IncidentDTO: Codable, Sendable, Identifiable, Equatable {
         switch kind {
         case "cpu_spike":
             let sep = L(", ", "、")
-            let topList = parsePairs(details?["top"]).prefix(2).map { "\($0.0) \(Int($0.1.rounded()))%" }.joined(separator: sep)
+            let topList = parsePairs(details?["top"]).prefix(2).map { "\($0.0) \(Self.safeRoundedInt($0.1))%" }.joined(separator: sep)
             let desc = topList.isEmpty ? (primaryAppName ?? L("System", "系统负载")) : topList
             return L("Sustained \(dur)s · \(desc)", "持续 \(dur)s · \(desc)")
         case "memory_pressure":
             let sep = L(", ", "、")
-            let topList = parsePairs(details?["top_gb"]).prefix(2).map { String(format: "%@ %.1fG", $0.0, $0.1) }.joined(separator: sep)
+            let topList = parsePairs(details?["top_gb"]).prefix(2).map { String(format: "%@ %.1fG", $0.0, $0.1.isFinite ? $0.1 : 0) }.joined(separator: sep)
             let desc = topList.isEmpty ? (primaryAppName ?? "—") : topList
             return L("Top consumers: \(desc)", "主要占用：\(desc)")
         case "swap_surge":
-            let deltaMb = (details?["delta_mb"] as? Double) ?? 0
+            let deltaMb = (details?["delta_mb"] as? NSNumber)?.doubleValue
             let app = primaryAppName ?? L("Unknown", "未知")
-            return L(
-                String(format: "+%.0f MiB in 5m · Top app: %@", deltaMb, app),
-                String(format: "5 分钟内新增 %.0f MiB · 最大内存应用：%@", deltaMb, app)
-            )
+            if let deltaMb, deltaMb.isFinite, deltaMb > 0 {
+                let elapsedSecs = (details?["elapsed_secs"] as? NSNumber)?.int64Value
+                let winEn: String
+                let winZh: String
+                if let s = elapsedSecs, s > 0 {
+                    if s >= 60 {
+                        let mins = (s + 30) / 60
+                        winEn = "\(mins)m"
+                        winZh = "\(mins) 分钟"
+                    } else {
+                        winEn = "\(s)s"
+                        winZh = "\(s) 秒"
+                    }
+                } else {
+                    winEn = "5m"
+                    winZh = "5 分钟"
+                }
+                return L(
+                    String(format: "+%.0f MiB in %@ · Top app: %@", deltaMb, winEn, app),
+                    String(format: "%@内新增 %.0f MiB · 最大内存应用：%@", winZh, deltaMb, app)
+                )
+            }
+            return L("Top app: \(app)", "最大内存应用：\(app)")
         case "disk_storm":
             let app = primaryAppName ?? L("System I/O", "系统 I/O")
             return L("Sustained \(dur)s · Primary: \(app)", "持续 \(dur)s · 主要进程：\(app)")

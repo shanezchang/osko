@@ -78,7 +78,7 @@ struct PrevProcUsage {
 struct PrevPsSample {
     cpu_secs: f64,
     rss_bytes: u64,
-    ts: f64,
+    at: Instant,
     last_cpu_pct: f64,
 }
 
@@ -107,12 +107,14 @@ pub struct CollectorEngine {
     prev_usage: HashMap<ProcKey, PrevProcUsage>,
     prev_ps: HashMap<ProcKey, PrevPsSample>,
     meta_cache: HashMap<ProcKey, CachedMeta>,
-    cwd_cache: HashMap<ProcKey, (i64, Option<String>)>,
+    cwd_cache: HashMap<ProcKey, (Instant, Option<String>)>,
     bundle_cache: HashMap<String, BundleInfo>,
 
-    cpu_window: HashMap<String, VecDeque<(i64, f64)>>,
+    cpu_window: HashMap<String, VecDeque<(Instant, f64)>>,
 
-    last_port_scan_ts: i64,
+    last_port_scan: Option<Instant>,
+    last_adapter_refresh: Instant,
+    last_external_power: Option<bool>,
     listening_ports: HashMap<i32, Vec<u16>>,
 }
 
@@ -135,7 +137,9 @@ impl CollectorEngine {
             cwd_cache: HashMap::new(),
             bundle_cache: HashMap::new(),
             cpu_window: HashMap::new(),
-            last_port_scan_ts: 0,
+            last_port_scan: None,
+            last_adapter_refresh: Instant::now(),
+            last_external_power: None,
             listening_ports: HashMap::new(),
         }
     }
@@ -172,9 +176,40 @@ impl CollectorEngine {
         let (disk_read_bps, disk_write_bps, net_in_bps, net_out_bps) =
             compute_io_rates(self.prev_vitals, raw_vitals, now_mono_secs);
 
+        // Preserve previous valid cumulative I/O counters on transient sysctl/IOKit failures
+        // so the next successful read never computes a multi-GB/s phantom rate spike.
+        let mut merged_vitals = raw_vitals;
+        if let Some(prev) = self.prev_vitals {
+            if !merged_vitals.disk_ok && prev.disk_ok {
+                merged_vitals.disk_read_bytes = prev.disk_read_bytes;
+                merged_vitals.disk_write_bytes = prev.disk_write_bytes;
+                merged_vitals.disk_ok = true;
+            }
+            if !merged_vitals.net_ok && prev.net_ok {
+                merged_vitals.net_in_bytes = prev.net_in_bytes;
+                merged_vitals.net_out_bytes = prev.net_out_bytes;
+                merged_vitals.net_ok = true;
+            }
+        }
+
+        // Refresh power adapter metadata when AC connection toggles or every 60s
+        let ext_power = raw_vitals.battery_ok.then_some(raw_vitals.external_power);
+        let power_changed = ext_power != self.last_external_power;
+        if power_changed || self.last_adapter_refresh.elapsed().as_secs() >= 60 {
+            let hw = ffi::read_hardware_info();
+            let adapter_name = {
+                let s = ffi::cbuf_string(&hw.adapter_name);
+                (!s.is_empty()).then_some(s)
+            };
+            self.hardware.adapter_name = adapter_name;
+            self.hardware.adapter_watts = hw.adapter_ok.then_some(hw.adapter_watts);
+            self.last_external_power = ext_power;
+            self.last_adapter_refresh = sample_start;
+        }
+
         self.prev_host = Some(raw_host);
         self.prev_cores = raw_cores;
-        self.prev_vitals = Some(raw_vitals);
+        self.prev_vitals = Some(merged_vitals);
 
         let net_if_raw = ffi::cbuf_string(&raw_vitals.net_interface);
         let net_interface = (!net_if_raw.is_empty()).then_some(net_if_raw.clone());
@@ -246,15 +281,15 @@ impl CollectorEngine {
             gpu_alloc_mem: (raw_vitals.gpu_alloc_mem_bytes > 0).then_some(raw_vitals.gpu_alloc_mem_bytes),
             disk_read_bps,
             disk_write_bps,
-            disk_read_total_bytes: raw_vitals.disk_read_bytes,
-            disk_write_total_bytes: raw_vitals.disk_write_bytes,
+            disk_read_total_bytes: merged_vitals.disk_read_bytes,
+            disk_write_total_bytes: merged_vitals.disk_write_bytes,
             disk_total_bytes: raw_vitals.disk_total_bytes,
             disk_used_bytes: raw_vitals.disk_used_bytes,
             disk_avail_bytes: raw_vitals.disk_avail_bytes,
             net_in_bps,
             net_out_bps,
-            net_in_total_bytes: raw_vitals.net_in_bytes,
-            net_out_total_bytes: raw_vitals.net_out_bytes,
+            net_in_total_bytes: merged_vitals.net_in_bytes,
+            net_out_total_bytes: merged_vitals.net_out_bytes,
             net_interface,
             net_type,
             net_ipv4,
@@ -281,9 +316,13 @@ impl CollectorEngine {
 
         // 2. Refresh listening TCP ports (30s when client active, 60s when idle)
         let port_scan_interval = if client_active { 30 } else { 60 };
-        if self.last_port_scan_ts == 0 || now_unix - self.last_port_scan_ts >= port_scan_interval {
+        let due_port_scan = self
+            .last_port_scan
+            .map(|t| t.elapsed().as_secs() >= port_scan_interval)
+            .unwrap_or(true);
+        if due_port_scan {
             self.listening_ports = scan_listening_ports();
-            self.last_port_scan_ts = now_unix;
+            self.last_port_scan = Some(sample_start);
         }
 
         // 3. Snapshot all processes via KERN_PROC_ALL + RUSAGE_INFO_V4
@@ -312,10 +351,7 @@ impl CollectorEngine {
         let ps_interval = if client_active { 3 } else { 5 };
         let run_ps = !missing_rusage_pids.is_empty()
             && (self.tick_count <= 2 || self.tick_count.is_multiple_of(ps_interval));
-        let ps_now_ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
+        let ps_now = Instant::now();
         if run_ps {
             let ps_rows = query_ps_targeted(&missing_rusage_pids);
             for (pid, (cpu_secs, rss_bytes, ps_comm)) in ps_rows {
@@ -331,7 +367,7 @@ impl CollectorEngine {
                         meta.name = ps_comm;
                     }
                     let cpu_pct = if let Some(prev) = self.prev_ps.get(&key) {
-                        let dt = (ps_now_ts - prev.ts).max(0.25);
+                        let dt = ps_now.saturating_duration_since(prev.at).as_secs_f64().max(0.25);
                         let dc = (cpu_secs - prev.cpu_secs).max(0.0);
                         (dc / dt * 100.0).clamp(0.0, total_cores as f64 * 100.0)
                     } else {
@@ -342,7 +378,7 @@ impl CollectorEngine {
                         PrevPsSample {
                             cpu_secs,
                             rss_bytes,
-                            ts: ps_now_ts,
+                            at: ps_now,
                             last_cpu_pct: cpu_pct,
                         },
                     );
@@ -470,7 +506,7 @@ impl CollectorEngine {
         let mut dev_services: Vec<DevService> = Vec::new();
         for (key, item, ident) in &mut proc_items {
             if let Some(runtime) = classify_dev_runtime(item, self.current_uid) {
-                let cwd = self.cached_cwd(*key, now_unix);
+                let cwd = self.cached_cwd(*key, sample_start);
                 item.cwd = cwd.clone();
                 dev_services.push(DevService {
                     pid: item.pid,
@@ -554,9 +590,9 @@ impl CollectorEngine {
         for (_, mut acc) in group_map {
             active_group_keys.insert(acc.key.clone());
             let win = self.cpu_window.entry(acc.key.clone()).or_default();
-            win.push_back((now_unix, acc.cpu_instant));
-            while let Some(&(ts, _)) = win.front() {
-                if now_unix - ts > 30 {
+            win.push_back((sample_start, acc.cpu_instant));
+            while let Some(&(at, _)) = win.front() {
+                if sample_start.saturating_duration_since(at).as_secs() > 30 {
                     win.pop_front();
                 } else {
                     break;
@@ -807,14 +843,14 @@ impl CollectorEngine {
         }
     }
 
-    fn cached_cwd(&mut self, key: ProcKey, now_ts: i64) -> Option<String> {
+    fn cached_cwd(&mut self, key: ProcKey, now: Instant) -> Option<String> {
         if let Some((cached_at, val)) = self.cwd_cache.get(&key)
-            && now_ts - *cached_at < 60
+            && now.saturating_duration_since(*cached_at).as_secs() < 60
         {
             return val.clone();
         }
         let val = ffi::proc_cwd(key.pid);
-        self.cwd_cache.insert(key, (now_ts, val.clone()));
+        self.cwd_cache.insert(key, (now, val.clone()));
         val
     }
 }
@@ -875,6 +911,16 @@ pub fn select_top_groups_for_persistence(groups: &[AppGroup]) -> Vec<&AppGroup> 
     by_wk.sort_by(|a, b| b.wakeups_per_sec.total_cmp(&a.wakeups_per_sec));
     for g in by_wk.into_iter().take(6) {
         if g.wakeups_per_sec >= 10.0 && chosen.insert(g.key.as_str()) {
+            out.push(g);
+        }
+    }
+
+    let mut by_disk: Vec<&AppGroup> = groups.iter().collect();
+    by_disk.sort_by(|a, b| {
+        (b.disk_read_bps + b.disk_write_bps).total_cmp(&(a.disk_read_bps + a.disk_write_bps))
+    });
+    for g in by_disk.into_iter().take(6) {
+        if (g.disk_read_bps + g.disk_write_bps) >= 64.0 * 1024.0 && chosen.insert(g.key.as_str()) {
             out.push(g);
         }
     }
@@ -987,7 +1033,7 @@ impl MinuteAccumulator {
     ) -> Option<(MinuteSystemRow, Vec<MinuteAppRow>)> {
         let minute_ts = (host.ts / 60) * 60;
         let flushed = match self.bucket_ts {
-            Some(prev_bucket) if minute_ts > prev_bucket => self.flush(),
+            Some(prev_bucket) if minute_ts != prev_bucket => self.flush(),
             _ => None,
         };
 
@@ -1306,10 +1352,22 @@ fn compute_io_rates(prev: Option<RawVitals>, curr: RawVitals, dt: f64) -> (f64, 
     let Some(p) = prev else {
         return (0.0, 0.0, 0.0, 0.0);
     };
-    let dr = curr.disk_read_bytes.saturating_sub(p.disk_read_bytes) as f64 / dt;
-    let dw = curr.disk_write_bytes.saturating_sub(p.disk_write_bytes) as f64 / dt;
-    let ni = curr.net_in_bytes.saturating_sub(p.net_in_bytes) as f64 / dt;
-    let no = curr.net_out_bytes.saturating_sub(p.net_out_bytes) as f64 / dt;
+    let (dr, dw) = if p.disk_ok && curr.disk_ok {
+        (
+            curr.disk_read_bytes.saturating_sub(p.disk_read_bytes) as f64 / dt,
+            curr.disk_write_bytes.saturating_sub(p.disk_write_bytes) as f64 / dt,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let (ni, no) = if p.net_ok && curr.net_ok {
+        (
+            curr.net_in_bytes.saturating_sub(p.net_in_bytes) as f64 / dt,
+            curr.net_out_bytes.saturating_sub(p.net_out_bytes) as f64 / dt,
+        )
+    } else {
+        (0.0, 0.0)
+    };
     (dr, dw, ni, no)
 }
 
@@ -1326,9 +1384,9 @@ fn extract_outer_app_bundle(path: &str) -> Option<String> {
 fn extract_plist_xml_string(xml: &str, key: &str) -> Option<String> {
     let needle = format!("<key>{key}</key>");
     let start = xml.find(&needle)?;
-    let rest = &xml[start + needle.len()..];
-    let s_open = rest.find("<string>")?;
-    let after_open = &rest[s_open + 8..];
+    let rest = xml[start + needle.len()..].trim_start();
+    // Only match an immediate <string>...</string> value so missing/empty keys never bleed into later keys.
+    let after_open = rest.strip_prefix("<string>")?;
     let s_close = after_open.find("</string>")?;
     let val = after_open[..s_close].trim();
     if val.is_empty() {
@@ -1556,14 +1614,47 @@ mod tests {
 
     #[test]
     fn plist_xml_extract() {
-        let xml = r#"<dict><key>CFBundleIdentifier</key><string>com.todesktop.230313mzl4w4u92</string><key>CFBundleDisplayName</key><string>Cursor</string></dict>"#;
+        let xml = r#"<dict><key>CFBundleIdentifier</key><string>com.todesktop.230313mzl4w4u92</string><key>EmptyKey</key><string/><key>CFBundleDisplayName</key><string>Cursor</string></dict>"#;
         assert_eq!(
             extract_plist_xml_string(xml, "CFBundleIdentifier").as_deref(),
             Some("com.todesktop.230313mzl4w4u92")
         );
         assert_eq!(
+            extract_plist_xml_string(xml, "EmptyKey"),
+            None
+        );
+        assert_eq!(
             extract_plist_xml_string(xml, "CFBundleDisplayName").as_deref(),
             Some("Cursor")
         );
+    }
+
+    #[test]
+    fn proc_cmdline_does_not_leak_env_on_empty_argv() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 5; true", "osko-test-sh", "", "trailing-arg"])
+            .env("OSKO_SECRET_SENTINEL_TEST", "DO_NOT_LEAK_ENVP")
+            .spawn()
+            .expect("spawn sh");
+        let pid = child.id() as i32;
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let cmdline = ffi::proc_cmdline(pid).expect("expected live cmdline");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            cmdline.contains("trailing-arg"),
+            "expected trailing-arg in cmdline: {cmdline}"
+        );
+        assert!(
+            !cmdline.contains("DO_NOT_LEAK_ENVP") && !cmdline.contains("OSKO_SECRET_SENTINEL_TEST"),
+            "envp leaked into cmdline: {cmdline}"
+        );
+    }
+
+    #[test]
+    fn vitals_reports_ok_flags_for_disk_and_network() {
+        let v = ffi::read_vitals();
+        assert!(v.net_ok, "expected net_ok == true");
+        assert!(v.disk_ok, "expected disk_ok == true");
     }
 }

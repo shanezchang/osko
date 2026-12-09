@@ -138,25 +138,32 @@ public actor TelemetrySQLiteReader {
         return points
     }
 
-    public func queryRangeTopApps(from fromTs: Int64, to toTs: Int64, limit: Int = 25) -> [RangeAppSummaryDTO] {
+    public func queryRangeTopApps(
+        from fromTs: Int64,
+        to toTs: Int64,
+        limit: Int = 25,
+        sortBy: RangeSortKey = .cpuAvg
+    ) -> [RangeAppSummaryDTO] {
         guard let db = openReadOnly() else { return [] }
         defer { sqlite3_close(db) }
 
         let span = max(1, toTs - fromTs)
         if span <= 20 * 60 {
-            let hot = queryRangeTopAppsTier(db: db, table: "app_hot", from: fromTs, to: toTs, limit: limit)
+            let hot = queryRangeTopAppsTier(db: db, table: "app_hot", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
             if !hot.isEmpty { return hot }
-            let mins = queryRangeTopAppsTier(db: db, table: "app_minute", from: fromTs, to: toTs, limit: limit)
+            let mins = queryRangeTopAppsTier(db: db, table: "app_minute", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
             if !mins.isEmpty { return mins }
-            return queryRangeTopAppsTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit)
+            return queryRangeTopAppsTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
         }
         if span > 48 * 3600 {
-            let hr = queryRangeTopAppsTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit)
+            let hr = queryRangeTopAppsTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
             if !hr.isEmpty { return hr }
         }
-        let mins = queryRangeTopAppsTier(db: db, table: "app_minute", from: fromTs, to: toTs, limit: limit)
+        let mins = queryRangeTopAppsTier(db: db, table: "app_minute", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
         if !mins.isEmpty { return mins }
-        return queryRangeTopAppsTier(db: db, table: "app_hot", from: fromTs, to: toTs, limit: limit)
+        let hr = queryRangeTopAppsTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
+        if !hr.isEmpty { return hr }
+        return queryRangeTopAppsTier(db: db, table: "app_hot", from: fromTs, to: toTs, limit: limit, sortBy: sortBy)
     }
 
     private func queryRangeTopAppsTier(
@@ -164,11 +171,18 @@ public actor TelemetrySQLiteReader {
         table: String,
         from fromTs: Int64,
         to toTs: Int64,
-        limit: Int
+        limit: Int,
+        sortBy: RangeSortKey
     ) -> [RangeAppSummaryDTO] {
         let sql: String
         switch table {
         case "app_hot":
+            let orderExpr: String = switch sortBy {
+            case .cpuAvg: "AVG(h.cpu) DESC"
+            case .memPeak: "MAX(h.mem) DESC"
+            case .wakeups: "AVG(h.wakeups) DESC"
+            case .disk: "SUM(h.disk_bps * 5) DESC"
+            }
             sql = """
             SELECT a.app_key, a.name, a.bundle_path, a.category,
                    AVG(h.cpu), MAX(h.cpu), CAST(AVG(h.mem) AS INTEGER), MAX(h.mem),
@@ -177,10 +191,16 @@ public actor TelemetrySQLiteReader {
             JOIN apps a ON a.app_id = h.app_id
             WHERE h.ts BETWEEN ?1 AND ?2
             GROUP BY h.app_id
-            ORDER BY AVG(h.cpu) DESC
+            ORDER BY \(orderExpr)
             LIMIT ?3
             """
         case "app_hour":
+            let orderExpr: String = switch sortBy {
+            case .cpuAvg: "AVG(h.cpu_avg) DESC"
+            case .memPeak: "MAX(h.mem_peak) DESC"
+            case .wakeups: "AVG(h.wakeups_avg) DESC"
+            case .disk: "SUM(h.disk_bytes) DESC"
+            }
             sql = """
             SELECT a.app_key, a.name, a.bundle_path, a.category,
                    AVG(h.cpu_avg), MAX(h.cpu_peak), CAST(AVG(h.mem_avg) AS INTEGER), MAX(h.mem_peak),
@@ -189,10 +209,16 @@ public actor TelemetrySQLiteReader {
             JOIN apps a ON a.app_id = h.app_id
             WHERE h.ts BETWEEN ?1 AND ?2
             GROUP BY h.app_id
-            ORDER BY AVG(h.cpu_avg) DESC
+            ORDER BY \(orderExpr)
             LIMIT ?3
             """
         default:
+            let orderExpr: String = switch sortBy {
+            case .cpuAvg: "AVG(m.cpu_avg) DESC"
+            case .memPeak: "MAX(m.mem_peak) DESC"
+            case .wakeups: "AVG(m.wakeups_avg) DESC"
+            case .disk: "SUM(m.disk_bytes) DESC"
+            }
             sql = """
             SELECT a.app_key, a.name, a.bundle_path, a.category,
                    AVG(m.cpu_avg), MAX(m.cpu_peak), CAST(AVG(m.mem_avg) AS INTEGER), MAX(m.mem_peak),
@@ -201,7 +227,7 @@ public actor TelemetrySQLiteReader {
             JOIN apps a ON a.app_id = m.app_id
             WHERE m.ts BETWEEN ?1 AND ?2
             GROUP BY m.app_id
-            ORDER BY AVG(m.cpu_avg) DESC
+            ORDER BY \(orderExpr)
             LIMIT ?3
             """
         }
@@ -241,35 +267,54 @@ public actor TelemetrySQLiteReader {
 
         let span = max(1, toTs - fromTs)
         if span <= 20 * 60 {
-            let hot = queryMemoryGrowthTier(db: db, useHot: true, from: fromTs, to: toTs, limit: limit)
+            let hot = queryMemoryGrowthTier(db: db, table: "app_hot", from: fromTs, to: toTs, limit: limit)
             if !hot.isEmpty { return hot }
-            return queryMemoryGrowthTier(db: db, useHot: false, from: fromTs, to: toTs, limit: limit)
+            let mins = queryMemoryGrowthTier(db: db, table: "app_minute", from: fromTs, to: toTs, limit: limit)
+            if !mins.isEmpty { return mins }
+            return queryMemoryGrowthTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit)
         }
-        let minRes = queryMemoryGrowthTier(db: db, useHot: false, from: fromTs, to: toTs, limit: limit)
+        if span > 48 * 3600 {
+            let hr = queryMemoryGrowthTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit)
+            if !hr.isEmpty { return hr }
+        }
+        let minRes = queryMemoryGrowthTier(db: db, table: "app_minute", from: fromTs, to: toTs, limit: limit)
         if !minRes.isEmpty { return minRes }
-        return queryMemoryGrowthTier(db: db, useHot: true, from: fromTs, to: toTs, limit: limit)
+        let hrRes = queryMemoryGrowthTier(db: db, table: "app_hour", from: fromTs, to: toTs, limit: limit)
+        if !hrRes.isEmpty { return hrRes }
+        return queryMemoryGrowthTier(db: db, table: "app_hot", from: fromTs, to: toTs, limit: limit)
     }
 
     private func queryMemoryGrowthTier(
         db: OpaquePointer,
-        useHot: Bool,
+        table: String,
         from fromTs: Int64,
         to toTs: Int64,
         limit: Int
     ) -> [MemoryGrowthDTO] {
-        let sql = useHot
-            ? """
+        let sql: String
+        switch table {
+        case "app_hot":
+            sql = """
               SELECT a.app_key, a.name, a.bundle_path, a.category, h.ts, h.mem
               FROM app_hot h JOIN apps a ON a.app_id = h.app_id
               WHERE h.ts BETWEEN ?1 AND ?2
               ORDER BY a.app_id, h.ts ASC
               """
-            : """
+        case "app_hour":
+            sql = """
+              SELECT a.app_key, a.name, a.bundle_path, a.category, h.ts, h.mem_end
+              FROM app_hour h JOIN apps a ON a.app_id = h.app_id
+              WHERE h.ts BETWEEN ?1 AND ?2
+              ORDER BY a.app_id, h.ts ASC
+              """
+        default:
+            sql = """
               SELECT a.app_key, a.name, a.bundle_path, a.category, m.ts, m.mem_end
               FROM app_minute m JOIN apps a ON a.app_id = m.app_id
               WHERE m.ts BETWEEN ?1 AND ?2
               ORDER BY a.app_id, m.ts ASC
               """
+        }
 
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
@@ -291,10 +336,8 @@ public actor TelemetrySQLiteReader {
             let path = colString(stmt, 2)
             let cat = colString(stmt, 3) ?? "background"
             let mem = UInt64(max(0, sqlite3_column_int64(stmt, 5)))
-            if var b = grouped[key] {
-                b.points.append(mem)
-                grouped[key] = b
-            } else {
+            // In-place dictionary mutation avoids O(N^2) CoW array copies
+            if grouped[key]?.points.append(mem) == nil {
                 grouped[key] = Bucket(name: name, bundlePath: path, category: cat, points: [mem])
             }
         }
@@ -441,15 +484,53 @@ public actor TelemetrySQLiteReader {
         guard let db = openReadOnly() else { return .empty }
         defer { sqlite3_close(db) }
 
-        var minCount: Int64 = 0
-        var cStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM system_minute WHERE ts BETWEEN ?1 AND ?2", -1, &cStmt, nil) == SQLITE_OK, let cStmt {
+        func rowCount(_ table: String) -> Int64 {
+            var cStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table) WHERE ts BETWEEN ?1 AND ?2", -1, &cStmt, nil) == SQLITE_OK,
+                  let cStmt
+            else { return 0 }
+            defer { sqlite3_finalize(cStmt) }
             sqlite3_bind_int64(cStmt, 1, fromTs)
             sqlite3_bind_int64(cStmt, 2, toTs)
-            if sqlite3_step(cStmt) == SQLITE_ROW {
-                minCount = sqlite3_column_int64(cStmt, 0)
-            }
-            sqlite3_finalize(cStmt)
+            return sqlite3_step(cStmt) == SQLITE_ROW ? sqlite3_column_int64(cStmt, 0) : 0
+        }
+
+        let span = max(1, toTs - fromTs)
+        let hourCount = rowCount("system_hour")
+        let minCount = rowCount("system_minute")
+
+        if (span > 48 * 3600 && hourCount >= 1) || (minCount < 2 && hourCount >= 1) {
+            let hasThermal = tableHasColumn(db: db, table: "system_hour", column: "cpu_temp_c")
+            let thermalCols = hasThermal
+                ? "MAX(cpu_temp_c), MAX(gpu_temp_c), MAX(fan_rpm_max)"
+                : "NULL, NULL, NULL"
+            let sql = """
+            SELECT COALESCE(SUM(disk_read_bps * minutes * 60.0), 0),
+                   COALESCE(SUM(disk_write_bps * minutes * 60.0), 0),
+                   COALESCE(SUM(net_in_bps * minutes * 60.0), 0),
+                   COALESCE(SUM(net_out_bps * minutes * 60.0), 0),
+                   COALESCE(SUM(COALESCE(power_watts, 0) * minutes * 60.0 / 3600.0), 0),
+                   \(thermalCols),
+                   MAX(power_watts)
+            FROM system_hour WHERE ts BETWEEN ?1 AND ?2
+            """
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return .empty }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int64(stmt, 1, fromTs)
+            sqlite3_bind_int64(stmt, 2, toTs)
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return .empty }
+            return WindowTotalsDTO(
+                diskReadBytes: UInt64(max(0, sqlite3_column_double(stmt, 0))),
+                diskWriteBytes: UInt64(max(0, sqlite3_column_double(stmt, 1))),
+                netInBytes: UInt64(max(0, sqlite3_column_double(stmt, 2))),
+                netOutBytes: UInt64(max(0, sqlite3_column_double(stmt, 3))),
+                energyWh: max(0, sqlite3_column_double(stmt, 4)),
+                peakCpuTempC: colOptionalDouble(stmt, 5),
+                peakGpuTempC: colOptionalDouble(stmt, 6),
+                peakFanRpm: colOptionalDouble(stmt, 7),
+                peakPowerWatts: colOptionalDouble(stmt, 8)
+            )
         }
 
         let useMin = minCount >= 2

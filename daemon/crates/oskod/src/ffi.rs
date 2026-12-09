@@ -1,5 +1,3 @@
-use std::ffi::CStr;
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RawHostInfo {
@@ -103,12 +101,14 @@ pub struct RawVitals {
     pub disk_total_bytes: u64,
     pub disk_used_bytes: u64,
     pub disk_avail_bytes: u64,
+    pub disk_ok: bool,
 
     pub net_in_bytes: u64,
     pub net_out_bytes: u64,
     pub net_interface: [libc::c_char; 32],
     pub net_ipv4: [libc::c_char; 48],
     pub net_vpn_active: bool,
+    pub net_ok: bool,
 
     pub power_watts: f64,
     pub power_ok: bool,
@@ -215,7 +215,9 @@ pub fn snapshot_processes() -> Vec<RawProcEntry> {
 }
 
 pub fn cbuf_string(buf: &[libc::c_char]) -> String {
-    unsafe { CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned() }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let bytes: Vec<u8> = buf[..len].iter().map(|&c| c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 pub fn comm_string(entry: &RawProcEntry) -> String {

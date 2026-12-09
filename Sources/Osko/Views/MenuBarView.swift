@@ -75,6 +75,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     func refreshStatusButton() {
         let show = UserDefaults.standard.object(forKey: "osko.showMenuBarExtra") as? Bool ?? true
+        if !show && popover.isShown {
+            popover.performClose(nil)
+        }
         if lastVisible != show {
             lastVisible = show
             statusItem.isVisible = show
@@ -84,7 +87,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         let modeRaw = UserDefaults.standard.string(forKey: "osko.menuBarMode") ?? MenuBarDisplayMode.compact.rawValue
         let mode = MenuBarDisplayMode(rawValue: modeRaw) ?? .compact
 
-        guard mode != .iconOnly, let host = store.liveSnapshot?.host else {
+        guard mode != .iconOnly, store.daemonConnected, let host = store.liveSnapshot?.host else {
             if lastIconOnly != true || lastTitle != "" {
                 lastIconOnly = true
                 lastTitle = ""
@@ -140,13 +143,17 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         let hc = NSHostingController(rootView: root)
         hc.sizingOptions = .preferredContentSize
         popover.contentViewController = hc
+        store.setMenuBarPopoverVisible(true)
         popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
     nonisolated func popoverDidClose(_ notification: Notification) {
-        Task { @MainActor in
+        MainActor.assumeIsolated {
+            // Guard against rapid reopen races so an active popover's contentViewController is never cleared.
+            guard !self.popover.isShown else { return }
             self.popover.contentViewController = nil
+            self.store.setMenuBarPopoverVisible(false)
         }
     }
 }
@@ -180,7 +187,14 @@ struct MenuBarPopoverView: View {
                     .frame(width: 7, height: 7)
                 Text("Osko")
                     .font(.system(size: 13.5, weight: .bold))
-                if let chip = hw?.chipName {
+                if !store.daemonConnected {
+                    Text(L("Offline", "已断开"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(LoadTheme.systemCPU(scheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(LoadTheme.systemCPU(scheme).opacity(0.14)))
+                } else if let chip = hw?.chipName {
                     Text(chip)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)

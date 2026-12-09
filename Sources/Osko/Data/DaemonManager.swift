@@ -70,7 +70,15 @@ public enum DaemonManager {
                     }
                     try fm.copyItem(at: sourceBin, to: dstDaemon)
                     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dstDaemon.path)
-                    _ = runTool("/usr/bin/codesign", ["--force", "--sign", "-", dstDaemon.path])
+                    guard runTool("/usr/bin/codesign", ["--force", "--sign", "-", dstDaemon.path]) else {
+                        return DaemonActionOutcome(
+                            success: false,
+                            message: LStatic(
+                                "Failed to ad-hoc sign oskod binary",
+                                "oskod 二进制签名失败，无法在 Apple Silicon 上启动"
+                            )
+                        )
+                    }
                 }
 
                 if let srcCli = locateCliBinary(), srcCli.standardizedFileURL != dstCli.standardizedFileURL {
@@ -83,37 +91,27 @@ public enum DaemonManager {
                 }
 
                 let logPath = appSupport.appendingPathComponent("oskod.log").path
-                let plistContent = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                  <key>Label</key>
-                  <string>\(label)</string>
-                  <key>ProgramArguments</key>
-                  <array>
-                    <string>\(dstDaemon.path)</string>
-                  </array>
-                  <key>RunAtLoad</key>
-                  <true/>
-                  <key>KeepAlive</key>
-                  <true/>
-                  <key>ProcessType</key>
-                  <string>Background</string>
-                  <key>ThrottleInterval</key>
-                  <integer>5</integer>
-                  <key>StandardOutPath</key>
-                  <string>\(logPath)</string>
-                  <key>StandardErrorPath</key>
-                  <string>\(logPath)</string>
-                </dict>
-                </plist>
-                """
-                try plistContent.write(to: plistURL, atomically: true, encoding: .utf8)
+                let plistDict: [String: Any] = [
+                    "Label": label,
+                    "ProgramArguments": [dstDaemon.path],
+                    "RunAtLoad": true,
+                    "KeepAlive": true,
+                    "ProcessType": "Background",
+                    "ThrottleInterval": 5,
+                    "StandardOutPath": logPath,
+                    "StandardErrorPath": logPath
+                ]
+                let plistData = try PropertyListSerialization.data(
+                    fromPropertyList: plistDict,
+                    format: .xml,
+                    options: 0
+                )
+                try plistData.write(to: plistURL, options: .atomic)
 
+                _ = runTool("/bin/launchctl", ["enable", "gui/\(uid)/\(label)"])
                 let boot = runTool("/bin/launchctl", ["bootstrap", "gui/\(uid)", plistURL.path])
-                let kick = runTool("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(label)"])
-                if boot || kick {
+                let started = boot || runTool("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(label)"])
+                if started {
                     return DaemonActionOutcome(
                         success: true,
                         message: LStatic(
@@ -163,13 +161,25 @@ public enum DaemonManager {
     public static func stop() async -> DaemonActionOutcome {
         await Task.detached(priority: .userInitiated) {
             let uid = getuid()
-            _ = runTool("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"])
-            try? FileManager.default.removeItem(at: OskoPaths.socketURL)
+            let bootedOut = runTool("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"])
+            let stillLoaded = runTool("/bin/launchctl", ["print", "gui/\(uid)/\(label)"])
+            if bootedOut || !stillLoaded {
+                if !stillLoaded {
+                    try? FileManager.default.removeItem(at: OskoPaths.socketURL)
+                }
+                return DaemonActionOutcome(
+                    success: true,
+                    message: LStatic(
+                        "Background daemon stopped (SQLite history preserved)",
+                        "已停止后台采集服务（历史 SQLite 数据已保留）"
+                    )
+                )
+            }
             return DaemonActionOutcome(
-                success: true,
+                success: false,
                 message: LStatic(
-                    "Background daemon stopped (SQLite history preserved)",
-                    "已停止后台采集服务（历史 SQLite 数据已保留）"
+                    "Failed to stop LaunchAgent; check launchctl status",
+                    "停止后台服务失败，请检查 launchctl 状态"
                 )
             )
         }.value
@@ -179,8 +189,8 @@ public enum DaemonManager {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        p.standardOutput = Pipe()
-        p.standardError = Pipe()
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
         do {
             try p.run()
             p.waitUntilExit()

@@ -95,6 +95,10 @@ struct MemoryView: View {
                         .frame(maxWidth: .infinity, minHeight: 110)
                 } else {
                     Canvas { ctx, size in
+                        let timestamps = pts.map(\.ts)
+                        let firstTs = timestamps.first ?? 0
+                        let lastTs = max(firstTs + 1, timestamps.last ?? 1)
+                        let gapThreshold = TimelineMath.gapThreshold(for: timestamps)
                         let guide = Color.primary.opacity(scheme == .dark ? 0.08 : 0.06)
                         let yLabels = [String(format: "%.0fG", physGiB), String(format: "%.0fG", physGiB / 2), "0G"]
                         for (i, frac) in [CGFloat(0.14), 0.5, 0.88].enumerated() {
@@ -106,12 +110,12 @@ struct MemoryView: View {
                             let txt = Text(yLabels[i]).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.tertiary)
                             ctx.draw(txt, at: CGPoint(x: size.width - 6, y: y - 7), anchor: .trailing)
                         }
-                        drawMemCurve(ctx: ctx, size: size, values: pts.map { Double($0.memUsed) / 1_073_741_824.0 }, maxVal: physGiB, color: LoadTheme.memoryApp(scheme), fill: true)
-                        drawMemCurve(ctx: ctx, size: size, values: pts.map { Double($0.memApp) / 1_073_741_824.0 }, maxVal: physGiB, color: LoadTheme.memoryApp(scheme).opacity(0.65), fill: false)
-                        drawMemCurve(ctx: ctx, size: size, values: pts.map { Double($0.memCompressed) / 1_073_741_824.0 }, maxVal: physGiB, color: LoadTheme.memoryCompressed(scheme), fill: false)
+                        drawMemCurve(ctx: ctx, size: size, timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold, values: pts.map { Double($0.memUsed) / 1_073_741_824.0 }, maxVal: physGiB, color: LoadTheme.memoryApp(scheme), fill: true)
+                        drawMemCurve(ctx: ctx, size: size, timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold, values: pts.map { Double($0.memApp) / 1_073_741_824.0 }, maxVal: physGiB, color: LoadTheme.memoryApp(scheme).opacity(0.65), fill: false)
+                        drawMemCurve(ctx: ctx, size: size, timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold, values: pts.map { Double($0.memCompressed) / 1_073_741_824.0 }, maxVal: physGiB, color: LoadTheme.memoryCompressed(scheme), fill: false)
                         let swaps = pts.map { Double($0.swapUsed) / 1_073_741_824.0 }
                         if (swaps.max() ?? 0) > 0.05 {
-                            drawMemCurve(ctx: ctx, size: size, values: swaps, maxVal: physGiB, color: LoadTheme.critical(scheme), fill: false)
+                            drawMemCurve(ctx: ctx, size: size, timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold, values: swaps, maxVal: physGiB, color: LoadTheme.critical(scheme), fill: false)
                         }
                     }
                     .frame(height: 132)
@@ -263,34 +267,47 @@ struct MemoryView: View {
     private func drawMemCurve(
         ctx: GraphicsContext,
         size: CGSize,
+        timestamps: [Int64],
+        firstTs: Int64,
+        lastTs: Int64,
+        gapThreshold: Int64,
         values: [Double],
         maxVal: Double,
         color: Color,
         fill: Bool
     ) {
-        guard values.count >= 2, maxVal > 0 else { return }
+        guard values.count >= 2, values.count == timestamps.count, maxVal > 0 else { return }
         let pad: CGFloat = 6
         let h = max(1, size.height - pad * 2)
-        let pts: [CGPoint] = values.enumerated().map { i, v in
-            let x = size.width * CGFloat(i) / CGFloat(values.count - 1)
-            let norm = max(0, min(1, v / maxVal))
-            return CGPoint(x: x, y: pad + h * CGFloat(1.0 - norm))
-        }
-        let path = MonotoneSpline.path(through: pts)
-        if fill, let f = pts.first, let l = pts.last {
-            var area = path
-            area.addLine(to: CGPoint(x: l.x, y: size.height))
-            area.addLine(to: CGPoint(x: f.x, y: size.height))
-            area.closeSubpath()
-            ctx.fill(
-                area,
-                with: .linearGradient(
-                    Gradient(colors: [color.opacity(0.22), color.opacity(0.01)]),
-                    startPoint: CGPoint(x: 0, y: pad),
-                    endPoint: CGPoint(x: 0, y: size.height)
+        let span = max(1.0, Double(lastTs - firstTs))
+        let segments = TimelineMath.segments(timestamps: timestamps, gapThreshold: gapThreshold)
+        for seg in segments {
+            let pts: [CGPoint] = seg.map { i in
+                let x = size.width * CGFloat(max(0.0, min(1.0, Double(timestamps[i] - firstTs) / span)))
+                let v = values[i].isFinite ? values[i] : 0
+                let norm = max(0, min(1, v / maxVal))
+                return CGPoint(x: x, y: pad + h * CGFloat(1.0 - norm))
+            }
+            if pts.count == 1, let single = pts.first {
+                ctx.fill(Path(ellipseIn: CGRect(x: single.x - 1.5, y: single.y - 1.5, width: 3, height: 3)), with: .color(color))
+                continue
+            }
+            let path = MonotoneSpline.path(through: pts)
+            if fill, let f = pts.first, let l = pts.last {
+                var area = path
+                area.addLine(to: CGPoint(x: l.x, y: size.height))
+                area.addLine(to: CGPoint(x: f.x, y: size.height))
+                area.closeSubpath()
+                ctx.fill(
+                    area,
+                    with: .linearGradient(
+                        Gradient(colors: [color.opacity(0.22), color.opacity(0.01)]),
+                        startPoint: CGPoint(x: 0, y: pad),
+                        endPoint: CGPoint(x: 0, y: size.height)
+                    )
                 )
-            )
+            }
+            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
         }
-        ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
     }
 }

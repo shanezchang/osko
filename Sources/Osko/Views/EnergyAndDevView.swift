@@ -3,6 +3,7 @@ import SwiftUI
 struct EnergyAndDevView: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.colorScheme) private var scheme
+    @State private var pendingStopService: DevServiceDTO?
 
     private var runtimeFilters: [(id: String, label: String)] {
         [
@@ -11,6 +12,10 @@ struct EnergyAndDevView: View {
             ("python", "Python"),
             ("node", "Node"),
             ("rust", "Rust"),
+            ("swift", "Swift"),
+            ("go", "Go"),
+            ("java", "Java"),
+            ("db", "DB"),
             ("docker", "Docker"),
             ("lsp", "LSP"),
             ("tunnel", L("SSH Tunnel", "SSH 隧道")),
@@ -44,6 +49,32 @@ struct EnergyAndDevView: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
                 .padding(.bottom, 8)
+        }
+        .confirmationDialog(
+            L(
+                "Stop dev service \(pendingStopService?.name ?? "") (PID \(pendingStopService.map { MetricFormat.pid($0.pid) } ?? ""))?",
+                "停止开发服务 \(pendingStopService?.name ?? "")（PID \(pendingStopService.map { MetricFormat.pid($0.pid) } ?? "")）？"
+            ),
+            isPresented: Binding(
+                get: { pendingStopService != nil },
+                set: { if !$0 { pendingStopService = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let svc = pendingStopService {
+                Button(L("Graceful Stop (SIGTERM)", "安全停止 (SIGTERM)"), role: .destructive) {
+                    store.terminateProcess(
+                        pid: svc.pid,
+                        uid: getuid(),
+                        startedUs: svc.startedUs,
+                        name: svc.name,
+                        path: svc.path,
+                        force: false
+                    )
+                    pendingStopService = nil
+                }
+            }
+            Button(L("Cancel", "取消"), role: .cancel) { pendingStopService = nil }
         }
     }
 
@@ -344,19 +375,26 @@ struct EnergyAndDevView: View {
                                     .foregroundStyle(.primary)
                                     .frame(width: 78, alignment: .trailing)
 
-                                Button {
-                                    store.terminateProcess(pid: svc.pid, uid: getuid(), name: svc.name, force: false)
-                                } label: {
-                                    Text(L("Stop", "停止"))
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 3)
-                                        .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05)))
-                                        .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.6))
+                                if ProcessActions.canTerminate(pid: svc.pid, uid: getuid(), name: svc.name, path: svc.path) {
+                                    Button {
+                                        pendingStopService = svc
+                                    } label: {
+                                        Text(L("Stop", "停止"))
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.05)))
+                                            .overlay(Capsule().strokeBorder(LoadTheme.hairline(scheme), lineWidth: 0.6))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .frame(width: 68, alignment: .trailing)
+                                } else {
+                                    Text("—")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 68, alignment: .trailing)
                                 }
-                                .buttonStyle(.plain)
-                                .frame(width: 68, alignment: .trailing)
                             }
                             .padding(.horizontal, 6)
                             .padding(.vertical, 5)

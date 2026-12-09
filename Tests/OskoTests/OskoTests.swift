@@ -51,8 +51,8 @@ final class OskoTests: XCTestCase {
                 UserDefaults.standard.set(prev, forKey: AppLanguage.storageKey)
                 AppLocale.shared.language = AppLanguage(rawValue: prev) ?? .english
             } else {
-                UserDefaults.standard.removeObject(forKey: AppLanguage.storageKey)
                 AppLocale.shared.language = .english
+                UserDefaults.standard.removeObject(forKey: AppLanguage.storageKey)
             }
         }
 
@@ -147,5 +147,65 @@ final class OskoTests: XCTestCase {
         let totals = await reader.queryWindowTotals(from: 900, to: 1200)
         XCTAssertGreaterThan(totals.diskReadBytes, 0)
         XCTAssertGreaterThan(totals.energyWh, 0)
+
+        let diskSorted = await reader.queryRangeTopApps(from: 900, to: 1200, limit: 10, sortBy: .disk)
+        XCTAssertEqual(diskSorted.first?.name, "DemoApp")
+    }
+
+    @MainActor
+    func testProcessActionsProtectsSystemProcessesAndVerifiesStartTime() {
+        let uid = getuid()
+        XCTAssertFalse(ProcessActions.canTerminate(pid: 1, uid: uid, name: "launchd"))
+        XCTAssertFalse(ProcessActions.canTerminate(pid: 9999, uid: uid, name: "Finder"))
+        XCTAssertFalse(ProcessActions.canTerminate(pid: 9999, uid: uid, name: "oskod"))
+        XCTAssertFalse(ProcessActions.canTerminate(
+            pid: 9999,
+            uid: uid,
+            name: "ControlCenter",
+            path: "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"
+        ))
+        XCTAssertTrue(ProcessActions.canTerminate(pid: 9999, uid: uid, name: "node", path: "/opt/homebrew/bin/node"))
+        // Mismatched start timestamp must fail live PID verification
+        XCTAssertFalse(ProcessActions.verifyLiveProcess(pid: getppid(), expectedStartedUs: 12345))
+    }
+
+    @MainActor
+    func testIncidentLocalizationHandlesNonFinitePeakAndJumpToIncidentClampsRange() {
+        let nanIncident = IncidentDTO(
+            id: 42,
+            startTs: 5000,
+            endTs: 4000, // corrupted endTs < startTs
+            kind: "cpu_spike",
+            severity: "warning",
+            title: "CPU Spike",
+            summary: "",
+            peakValue: .nan,
+            primaryAppKey: nil,
+            primaryAppName: nil,
+            detailsJson: "{}"
+        )
+        XCTAssertEqual(nanIncident.localizedTitle, "CPU Spike 0%")
+
+        let swapNoDelta = IncidentDTO(
+            id: 43,
+            startTs: 1000,
+            endTs: 1060,
+            kind: "swap_surge",
+            severity: "warning",
+            title: "Swap Grew",
+            summary: "",
+            peakValue: 2.5,
+            primaryAppKey: nil,
+            primaryAppName: "Xcode",
+            detailsJson: "{}"
+        )
+        XCTAssertFalse(swapNoDelta.localizedSummary.contains("+0 MiB"))
+
+        let store = WorkbenchStore(previewMode: true)
+        store.jumpToIncident(nanIncident)
+        XCTAssertNotNil(store.brushedRange)
+        if let r = store.brushedRange {
+            XCTAssertLessThan(r.lowerBound, r.upperBound)
+        }
     }
 }

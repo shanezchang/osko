@@ -46,7 +46,7 @@ public enum ProcessRoleHint {
                 }
                 return LStatic("Utility Service", "后台服务进程 (Utility)", language: language)
             default:
-                return "Helper (\(typeFlag))"
+                return LStatic("Helper (\(typeFlag))", "辅助进程 (\(typeFlag))", language: language)
             }
         }
 
@@ -86,16 +86,78 @@ public enum ProcessRoleHint {
 public enum ProcessActions {
     private nonisolated static let currentUID: UInt32 = getuid()
     private nonisolated static let selfPID: Int32 = ProcessInfo.processInfo.processIdentifier
+    private nonisolated static let protectedSystemNames: Set<String> = [
+        "launchd",
+        "kernel_task",
+        "windowserver",
+        "loginwindow",
+        "dock",
+        "finder",
+        "systemuiserver",
+        "controlcenter",
+        "coreaudiod",
+        "oskod"
+    ]
 
-    public nonisolated static func canTerminate(pid: Int32, uid: UInt32) -> Bool {
-        uid == currentUID && pid > 1 && pid != selfPID
+    public nonisolated static func canTerminate(
+        pid: Int32,
+        uid: UInt32,
+        name: String? = nil,
+        path: String? = nil
+    ) -> Bool {
+        guard uid == currentUID, pid > 1, pid != selfPID else { return false }
+        if let name, protectedSystemNames.contains(name.lowercased()) {
+            return false
+        }
+        if let path, path.hasPrefix("/System/Library/CoreServices/") {
+            return false
+        }
+        return true
     }
 
-    public static func terminateProcess(pid: Int32, uid: UInt32, name: String, force: Bool) -> ProcessActionOutcome {
-        guard canTerminate(pid: pid, uid: uid) else {
+    public nonisolated static func canTerminateGroup(_ group: AppGroupDTO) -> Bool {
+        guard group.canTerminate else { return false }
+        return group.processes.contains {
+            canTerminate(pid: $0.pid, uid: $0.uid, name: $0.name, path: $0.path)
+        }
+    }
+
+    /// Re-verifies the live kernel process UID and start timestamp immediately before signaling
+    /// to prevent PID-reuse TOCTOU from killing an unrelated process.
+    public nonisolated static func verifyLiveProcess(pid: Int32, expectedStartedUs: UInt64?) -> Bool {
+        guard pid > 1, pid != selfPID else { return false }
+        var info = proc_bsdinfo()
+        let expectedSize = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let ret = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, expectedSize)
+        guard ret == expectedSize else { return false }
+        guard info.pbi_uid == currentUID else { return false }
+        if let expectedStartedUs, expectedStartedUs > 0 {
+            let liveUs = UInt64(info.pbi_start_tvsec) &* 1_000_000 &+ UInt64(info.pbi_start_tvusec)
+            if liveUs != expectedStartedUs {
+                return false
+            }
+        }
+        return true
+    }
+
+    public static func terminateProcess(
+        pid: Int32,
+        uid: UInt32,
+        startedUs: UInt64? = nil,
+        name: String,
+        path: String? = nil,
+        force: Bool
+    ) -> ProcessActionOutcome {
+        guard canTerminate(pid: pid, uid: uid, name: name, path: path) else {
             return .failed(L(
                 "No permission to stop system or other users' process (PID \(pid))",
                 "无权限结束系统或其他用户进程 (PID \(pid))"
+            ))
+        }
+        guard verifyLiveProcess(pid: pid, expectedStartedUs: startedUs) else {
+            return .failed(L(
+                "Process \(name) (PID \(pid)) already exited or PID changed; action cancelled",
+                "进程 \(name)（PID \(pid)）已退出或 PID 已变更，已取消操作"
             ))
         }
         if !force, let app = NSRunningApplication(processIdentifier: pid), app.terminate() {
@@ -117,11 +179,20 @@ public enum ProcessActions {
     }
 
     public static func terminateGroup(_ group: AppGroupDTO, force: Bool) -> ProcessActionOutcome {
-        let targets = group.processes.filter { canTerminate(pid: $0.pid, uid: $0.uid) }
-        guard !targets.isEmpty else {
+        let candidates = group.processes.filter {
+            canTerminate(pid: $0.pid, uid: $0.uid, name: $0.name, path: $0.path)
+        }
+        guard group.canTerminate, !candidates.isEmpty else {
             return .failed(L(
                 "\"\(group.name)\" is a system process or the current app and cannot be stopped here",
                 "「\(group.name)」为系统进程或当前应用，无法在此结束"
+            ))
+        }
+        let targets = candidates.filter { verifyLiveProcess(pid: $0.pid, expectedStartedUs: $0.startedUs) }
+        guard !targets.isEmpty else {
+            return .failed(L(
+                "Processes for \"\(group.name)\" already exited or changed",
+                "「\(group.name)」的进程已退出或发生变化"
             ))
         }
         if !force {
@@ -141,6 +212,7 @@ public enum ProcessActions {
         var signaled = 0
         var lastErr: Int32 = 0
         for p in targets {
+            guard verifyLiveProcess(pid: p.pid, expectedStartedUs: p.startedUs) else { continue }
             if kill(p.pid, sig) == 0 || errno == ESRCH {
                 signaled += 1
             } else {
@@ -154,7 +226,7 @@ public enum ProcessActions {
                     : L("Requested quit for \"\(group.name)\" (\(signaled) processes)", "已请求退出「\(group.name)」（\(signaled) 个进程）")
             )
         }
-        let errStr = String(cString: strerror(lastErr))
+        let errStr = lastErr == 0 ? L("Process already exited", "进程已退出") : String(cString: strerror(lastErr))
         return .failed(L("Failed to stop: \(errStr)", "结束失败：\(errStr)"))
     }
 

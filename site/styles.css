@@ -74,6 +74,7 @@ html {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   scroll-behavior: smooth;
+  scroll-padding-top: 76px;
   scrollbar-color: var(--rule-strong) var(--ground);
 }
 
@@ -1222,6 +1223,58 @@ html[lang="zh-Hans"] .hero-title {
   .footer-links {
     justify-content: flex-start;
   }
+}
+
+.section-header--compact {
+  margin-bottom: 0;
+  border-bottom: 0;
+  padding-bottom: 24px;
+}
+
+.sheet--not-found {
+  padding: 96px 28px;
+  max-width: 640px;
+}
+
+.brand--spaced {
+  margin-bottom: 32px;
+}
+
+.not-found-title {
+  font-size: 2.2rem;
+  margin-bottom: 14px;
+}
+
+.not-found-lead {
+  margin-bottom: 24px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cli-panels {
+  min-width: 0;
+}
+
+html:not(.js) .cli-panel[hidden] {
+  display: block;
+  margin-top: 14px;
+}
+
+html:not(.js) .copy-btn,
+html:not(.js) .theme-toggle,
+html:not(.js) .cli-tabs,
+html:not(.js) .module-tabs {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -4,7 +4,9 @@ use crate::models::{
 };
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub const HOT_RETENTION_SECS: i64 = 25 * 60; // 25 min of 5s samples
@@ -74,6 +76,14 @@ pub struct MinuteAppRow {
     pub proc_count: u32,
 }
 
+struct AppMeta<'a> {
+    key: &'a str,
+    name: &'a str,
+    bundle_id: Option<&'a str>,
+    bundle_path: Option<&'a str>,
+    category: &'a str,
+}
+
 impl TelemetryDb {
     pub fn open_rw(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -95,8 +105,10 @@ impl TelemetryDb {
             PRAGMA synchronous = NORMAL;
             PRAGMA temp_store = MEMORY;
             PRAGMA foreign_keys = ON;
+            PRAGMA journal_size_limit = 16777216;
             ",
         )?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 
         let mut db = Self {
             conn,
@@ -158,7 +170,10 @@ impl TelemetryDb {
                 charging INTEGER,
                 thermal INTEGER NOT NULL,
                 load_1m REAL NOT NULL,
-                cores_json TEXT
+                cores_json TEXT,
+                cpu_temp_c REAL,
+                gpu_temp_c REAL,
+                fan_rpm_max REAL
             );
 
             CREATE TABLE IF NOT EXISTS app_hot (
@@ -172,7 +187,7 @@ impl TelemetryDb {
                 proc_count INTEGER NOT NULL,
                 PRIMARY KEY (ts, app_id)
             ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS idx_app_hot_ts ON app_hot(ts);
+            DROP INDEX IF EXISTS idx_app_hot_ts;
 
             CREATE TABLE IF NOT EXISTS system_minute (
                 ts INTEGER PRIMARY KEY,
@@ -197,7 +212,10 @@ impl TelemetryDb {
                 battery_pct REAL,
                 thermal_max INTEGER NOT NULL,
                 load_1m REAL NOT NULL,
-                sample_count INTEGER NOT NULL
+                sample_count INTEGER NOT NULL,
+                cpu_temp_c REAL,
+                gpu_temp_c REAL,
+                fan_rpm_max REAL
             );
 
             CREATE TABLE IF NOT EXISTS app_minute (
@@ -213,7 +231,7 @@ impl TelemetryDb {
                 proc_count INTEGER NOT NULL,
                 PRIMARY KEY (ts, app_id)
             ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS idx_app_minute_ts ON app_minute(ts);
+            DROP INDEX IF EXISTS idx_app_minute_ts;
             CREATE INDEX IF NOT EXISTS idx_app_minute_app ON app_minute(app_id, ts);
 
             CREATE TABLE IF NOT EXISTS system_hour (
@@ -237,7 +255,10 @@ impl TelemetryDb {
                 power_watts REAL,
                 battery_pct REAL,
                 thermal_max INTEGER NOT NULL,
-                minutes INTEGER NOT NULL
+                minutes INTEGER NOT NULL,
+                cpu_temp_c REAL,
+                gpu_temp_c REAL,
+                fan_rpm_max REAL
             );
 
             CREATE TABLE IF NOT EXISTS app_hour (
@@ -253,7 +274,7 @@ impl TelemetryDb {
                 minutes INTEGER NOT NULL,
                 PRIMARY KEY (ts, app_id)
             ) WITHOUT ROWID;
-            CREATE INDEX IF NOT EXISTS idx_app_hour_ts ON app_hour(ts);
+            DROP INDEX IF EXISTS idx_app_hour_ts;
             CREATE INDEX IF NOT EXISTS idx_app_hour_app ON app_hour(app_id, ts);
 
             CREATE TABLE IF NOT EXISTS incidents (
@@ -271,7 +292,8 @@ impl TelemetryDb {
             CREATE INDEX IF NOT EXISTS idx_incidents_start ON incidents(start_ts DESC);
             ",
         )?;
-        // Non-destructive v1.1 schema migrations for existing SQLite databases
+        // Non-destructive v1.1 schema migrations for pre-v1.1 SQLite databases.
+        // Only tolerate "duplicate column name"; propagate all other SQLite errors.
         for stmt in [
             "ALTER TABLE system_hot ADD COLUMN cpu_temp_c REAL",
             "ALTER TABLE system_hot ADD COLUMN gpu_temp_c REAL",
@@ -283,7 +305,12 @@ impl TelemetryDb {
             "ALTER TABLE system_hour ADD COLUMN gpu_temp_c REAL",
             "ALTER TABLE system_hour ADD COLUMN fan_rpm_max REAL",
         ] {
-            let _ = self.conn.execute(stmt, []);
+            if let Err(err) = self.conn.execute(stmt, []) {
+                let msg = err.to_string().to_ascii_lowercase();
+                if !msg.contains("duplicate column name") {
+                    return Err(err).with_context(|| format!("schema migration failed: {stmt}"));
+                }
+            }
         }
         Ok(())
     }
@@ -324,20 +351,32 @@ impl TelemetryDb {
         Ok(id)
     }
 
-    /// Writes a 5-second high-resolution sample + Top 20 active apps into hot tables.
-    pub fn write_hot(&mut self, host: &HostTelemetry, top_groups: &[&AppGroup]) -> Result<()> {
-        let mut resolved_ids: Vec<(i64, &AppGroup)> = Vec::with_capacity(top_groups.len());
-        for g in top_groups {
-            let id = self.ensure_app_id(
-                &g.key,
-                &g.name,
-                g.bundle_id.as_deref(),
-                g.bundle_path.as_deref(),
-                &g.category,
-            )?;
-            resolved_ids.push((id, *g));
+    fn resolve_app_id_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        cache: &HashMap<String, i64>,
+        pending: &mut HashMap<String, i64>,
+        meta: AppMeta<'_>,
+    ) -> Result<i64> {
+        if let Some(&id) = cache.get(meta.key).or_else(|| pending.get(meta.key)) {
+            return Ok(id);
         }
+        tx.execute(
+            "INSERT INTO apps (app_key, name, bundle_id, bundle_path, category)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(app_key) DO UPDATE SET name = excluded.name, bundle_id = COALESCE(excluded.bundle_id, apps.bundle_id), bundle_path = COALESCE(excluded.bundle_path, apps.bundle_path)",
+            params![meta.key, meta.name, meta.bundle_id, meta.bundle_path, meta.category],
+        )?;
+        let id: i64 = tx.query_row(
+            "SELECT app_id FROM apps WHERE app_key = ?1",
+            params![meta.key],
+            |row| row.get(0),
+        )?;
+        pending.insert(meta.key.to_string(), id);
+        Ok(id)
+    }
 
+    /// Writes a 5-second high-resolution sample + Top active apps into hot tables atomically.
+    pub fn write_hot(&mut self, host: &HostTelemetry, top_groups: &[&AppGroup]) -> Result<()> {
         let cores_compact: Vec<u8> = host
             .per_core
             .iter()
@@ -349,9 +388,28 @@ impl TelemetryDb {
             .fans
             .iter()
             .map(|f| f.rpm)
+            .filter(|v| v.is_finite())
             .reduce(f64::max);
 
         let tx = self.conn.transaction()?;
+        let mut pending_cache: HashMap<String, i64> = HashMap::new();
+        let mut resolved_ids: Vec<(i64, &AppGroup)> = Vec::with_capacity(top_groups.len());
+        for g in top_groups {
+            let id = Self::resolve_app_id_in_tx(
+                &tx,
+                &self.app_id_cache,
+                &mut pending_cache,
+                AppMeta {
+                    key: &g.key,
+                    name: &g.name,
+                    bundle_id: g.bundle_id.as_deref(),
+                    bundle_path: g.bundle_path.as_deref(),
+                    category: &g.category,
+                },
+            )?;
+            resolved_ids.push((id, *g));
+        }
+
         tx.execute(
             "INSERT OR REPLACE INTO system_hot (
                 ts, cpu_total, cpu_user, cpu_system,
@@ -415,23 +473,30 @@ impl TelemetryDb {
             }
         }
         tx.commit()?;
+        self.app_id_cache.extend(pending_cache);
         Ok(())
     }
 
     pub fn write_minute(&mut self, sys: &MinuteSystemRow, apps: &[MinuteAppRow]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut pending_cache: HashMap<String, i64> = HashMap::new();
         let mut resolved: Vec<(i64, &MinuteAppRow)> = Vec::with_capacity(apps.len());
         for a in apps {
-            let id = self.ensure_app_id(
-                &a.app_key,
-                &a.name,
-                a.bundle_id.as_deref(),
-                a.bundle_path.as_deref(),
-                &a.category,
+            let id = Self::resolve_app_id_in_tx(
+                &tx,
+                &self.app_id_cache,
+                &mut pending_cache,
+                AppMeta {
+                    key: &a.app_key,
+                    name: &a.name,
+                    bundle_id: a.bundle_id.as_deref(),
+                    bundle_path: a.bundle_path.as_deref(),
+                    category: &a.category,
+                },
             )?;
             resolved.push((id, a));
         }
 
-        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO system_minute (
                 ts, cpu_avg, cpu_user, cpu_system, cpu_peak,
@@ -498,6 +563,7 @@ impl TelemetryDb {
             }
         }
         tx.commit()?;
+        self.app_id_cache.extend(pending_cache);
         Ok(())
     }
 
@@ -536,26 +602,69 @@ impl TelemetryDb {
             )
             SELECT
                 ?1,
-                app_id,
-                AVG(cpu_avg), MAX(cpu_peak),
-                CAST(AVG(mem_avg) AS INTEGER), MAX(mem_peak),
-                MAX(mem_end), AVG(wakeups_avg), SUM(disk_bytes), COUNT(*)
-            FROM app_minute
-            WHERE ts >= ?1 AND ts < ?2
-            GROUP BY app_id",
+                m.app_id,
+                AVG(m.cpu_avg), MAX(m.cpu_peak),
+                CAST(AVG(m.mem_avg) AS INTEGER), MAX(m.mem_peak),
+                COALESCE(
+                    (SELECT m2.mem_end FROM app_minute m2
+                     WHERE m2.app_id = m.app_id AND m2.ts >= ?1 AND m2.ts < ?2
+                     ORDER BY m2.ts DESC LIMIT 1),
+                    MAX(m.mem_end)
+                ),
+                AVG(m.wakeups_avg), SUM(m.disk_bytes), COUNT(*)
+            FROM app_minute m
+            WHERE m.ts >= ?1 AND m.ts < ?2
+            GROUP BY m.app_id",
             params![hour_start_ts, hour_end_ts],
         )?;
         tx.commit()?;
         Ok(())
     }
 
+    /// Backfills any completed hours present in `system_minute` that are not yet in `system_hour`.
+    pub fn rollup_pending_hours(&mut self, current_hour_ts: i64) -> Result<usize> {
+        let missing_hours: Vec<i64> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT (ts / 3600) * 3600 AS h
+                 FROM system_minute
+                 WHERE ts < ?1
+                 EXCEPT
+                 SELECT ts FROM system_hour
+                 ORDER BY h ASC",
+            )?;
+            let rows = stmt.query_map(params![current_hour_ts], |r| r.get::<_, i64>(0))?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item?);
+            }
+            out
+        };
+        for h in &missing_hours {
+            self.rollup_hour(*h)?;
+        }
+        Ok(missing_hours.len())
+    }
+
     pub fn insert_incident(&mut self, inc: &IncidentRecord) -> Result<i64> {
+        let tx = self.conn.transaction()?;
+        let mut pending_cache: HashMap<String, i64> = HashMap::new();
         let app_id = if let (Some(key), Some(name)) = (&inc.primary_app_key, &inc.primary_app_name) {
-            Some(self.ensure_app_id(key, name, None, None, "application")?)
+            Some(Self::resolve_app_id_in_tx(
+                &tx,
+                &self.app_id_cache,
+                &mut pending_cache,
+                AppMeta {
+                    key,
+                    name,
+                    bundle_id: None,
+                    bundle_path: None,
+                    category: "application",
+                },
+            )?)
         } else {
             None
         };
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO incidents (
                 start_ts, end_ts, kind, severity, title, summary, peak_value, primary_app_id, details_json
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -571,7 +680,10 @@ impl TelemetryDb {
                 inc.details_json
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let row_id = tx.last_insert_rowid();
+        tx.commit()?;
+        self.app_id_cache.extend(pending_cache);
+        Ok(row_id)
     }
 
     pub fn prune(&mut self, now_ts: i64) -> Result<()> {
@@ -583,16 +695,39 @@ impl TelemetryDb {
         tx.execute("DELETE FROM system_hour WHERE ts < ?1", params![now_ts - HOUR_RETENTION_SECS])?;
         tx.execute("DELETE FROM app_hour WHERE ts < ?1", params![now_ts - HOUR_RETENTION_SECS])?;
         tx.execute("DELETE FROM incidents WHERE end_ts < ?1", params![now_ts - INCIDENT_RETENTION_SECS])?;
+        tx.execute(
+            "DELETE FROM apps
+             WHERE app_id NOT IN (
+                 SELECT DISTINCT app_id FROM app_hot
+                 UNION
+                 SELECT DISTINCT app_id FROM app_minute
+                 UNION
+                 SELECT DISTINCT app_id FROM app_hour
+                 UNION
+                 SELECT DISTINCT primary_app_id FROM incidents WHERE primary_app_id IS NOT NULL
+             )",
+            [],
+        )?;
         tx.commit()?;
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+
+        let mut stmt = self.conn.prepare("SELECT app_id FROM apps")?;
+        let live_ids: HashSet<i64> = stmt
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .filter_map(std::result::Result::ok)
+            .collect();
+        self.app_id_cache.retain(|_, id| live_ids.contains(id));
+
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     }
 
     // MARK: - Read Queries (used by CLI & Daemon health)
 
     pub fn query_stats(&self) -> DbStats {
+        let mut wal_path = OsString::from(self.path.as_os_str());
+        wal_path.push("-wal");
         let size_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
-            + std::fs::metadata(self.path.with_extension("sqlite-wal"))
+            + std::fs::metadata(PathBuf::from(wal_path))
                 .map(|m| m.len())
                 .unwrap_or(0);
         let count = |table: &str| -> u64 {
@@ -852,44 +987,63 @@ impl TelemetryDb {
 
     pub fn query_memory_growth(&self, from_ts: i64, to_ts: i64, limit: usize) -> Result<Vec<MemoryGrowthEntry>> {
         let span = (to_ts - from_ts).max(1);
-        let prefer_hot = span <= 20 * 60;
-        let res = if prefer_hot {
-            let hot = self.query_memory_growth_tier(true, from_ts, to_ts, limit)?;
-            if hot.is_empty() {
-                self.query_memory_growth_tier(false, from_ts, to_ts, limit)?
-            } else {
-                hot
+        if span <= 20 * 60 {
+            let hot = self.query_memory_growth_tier("app_hot", from_ts, to_ts, limit)?;
+            if !hot.is_empty() {
+                return Ok(hot);
             }
-        } else {
-            let min_res = self.query_memory_growth_tier(false, from_ts, to_ts, limit)?;
-            if min_res.is_empty() {
-                self.query_memory_growth_tier(true, from_ts, to_ts, limit)?
-            } else {
-                min_res
+            let min_res = self.query_memory_growth_tier("app_minute", from_ts, to_ts, limit)?;
+            if !min_res.is_empty() {
+                return Ok(min_res);
             }
-        };
-        Ok(res)
+            return self.query_memory_growth_tier("app_hour", from_ts, to_ts, limit);
+        }
+        if span > MINUTE_RETENTION_SECS {
+            let hour_res = self.query_memory_growth_tier("app_hour", from_ts, to_ts, limit)?;
+            if !hour_res.is_empty() {
+                return Ok(hour_res);
+            }
+        }
+        let min_res = self.query_memory_growth_tier("app_minute", from_ts, to_ts, limit)?;
+        if !min_res.is_empty() {
+            return Ok(min_res);
+        }
+        let hour_res = self.query_memory_growth_tier("app_hour", from_ts, to_ts, limit)?;
+        if !hour_res.is_empty() {
+            return Ok(hour_res);
+        }
+        self.query_memory_growth_tier("app_hot", from_ts, to_ts, limit)
     }
 
     fn query_memory_growth_tier(
         &self,
-        use_hot: bool,
+        table: &str,
         from_ts: i64,
         to_ts: i64,
         limit: usize,
     ) -> Result<Vec<MemoryGrowthEntry>> {
-        let sql = if use_hot {
-            "SELECT a.app_key, a.name, a.bundle_path, a.category, h.ts, h.mem
-             FROM app_hot h
-             JOIN apps a ON a.app_id = h.app_id
-             WHERE h.ts BETWEEN ?1 AND ?2
-             ORDER BY a.app_id, h.ts ASC"
-        } else {
-            "SELECT a.app_key, a.name, a.bundle_path, a.category, m.ts, m.mem_end
-             FROM app_minute m
-             JOIN apps a ON a.app_id = m.app_id
-             WHERE m.ts BETWEEN ?1 AND ?2
-             ORDER BY a.app_id, m.ts ASC"
+        let sql = match table {
+            "app_hot" => {
+                "SELECT a.app_key, a.name, a.bundle_path, a.category, h.ts, h.mem
+                 FROM app_hot h
+                 JOIN apps a ON a.app_id = h.app_id
+                 WHERE h.ts BETWEEN ?1 AND ?2
+                 ORDER BY a.app_id, h.ts ASC"
+            }
+            "app_hour" => {
+                "SELECT a.app_key, a.name, a.bundle_path, a.category, h.ts, h.mem_end
+                 FROM app_hour h
+                 JOIN apps a ON a.app_id = h.app_id
+                 WHERE h.ts BETWEEN ?1 AND ?2
+                 ORDER BY a.app_id, h.ts ASC"
+            }
+            _ => {
+                "SELECT a.app_key, a.name, a.bundle_path, a.category, m.ts, m.mem_end
+                 FROM app_minute m
+                 JOIN apps a ON a.app_id = m.app_id
+                 WHERE m.ts BETWEEN ?1 AND ?2
+                 ORDER BY a.app_id, m.ts ASC"
+            }
         };
 
         let mut stmt = self.conn.prepare(sql)?;
@@ -949,6 +1103,15 @@ impl TelemetryDb {
     }
 
     pub fn query_window_totals(&self, from_ts: i64, to_ts: i64) -> Result<WindowTotals> {
+        let span = (to_ts - from_ts).max(1);
+        let hour_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM system_hour WHERE ts BETWEEN ?1 AND ?2",
+                params![from_ts, to_ts],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         let min_count: i64 = self
             .conn
             .query_row(
@@ -957,6 +1120,34 @@ impl TelemetryDb {
                 |r| r.get(0),
             )
             .unwrap_or(0);
+
+        if (span > MINUTE_RETENTION_SECS && hour_count >= 1) || (min_count < 2 && hour_count >= 1) {
+            let totals = self.conn.query_row(
+                "SELECT COALESCE(SUM(disk_read_bps * minutes * 60.0), 0),
+                        COALESCE(SUM(disk_write_bps * minutes * 60.0), 0),
+                        COALESCE(SUM(net_in_bps * minutes * 60.0), 0),
+                        COALESCE(SUM(net_out_bps * minutes * 60.0), 0),
+                        COALESCE(SUM(COALESCE(power_watts, 0) * minutes * 60.0 / 3600.0), 0),
+                        MAX(cpu_temp_c), MAX(gpu_temp_c), MAX(fan_rpm_max), MAX(power_watts)
+                 FROM system_hour WHERE ts BETWEEN ?1 AND ?2",
+                params![from_ts, to_ts],
+                |r| {
+                    Ok(WindowTotals {
+                        disk_read_bytes: r.get::<_, f64>(0)?.max(0.0) as u64,
+                        disk_write_bytes: r.get::<_, f64>(1)?.max(0.0) as u64,
+                        net_in_bytes: r.get::<_, f64>(2)?.max(0.0) as u64,
+                        net_out_bytes: r.get::<_, f64>(3)?.max(0.0) as u64,
+                        energy_wh: r.get::<_, f64>(4)?.max(0.0),
+                        peak_cpu_temp_c: r.get(5)?,
+                        peak_gpu_temp_c: r.get(6)?,
+                        peak_fan_rpm: r.get(7)?,
+                        peak_power_watts: r.get(8)?,
+                    })
+                },
+            )?;
+            return Ok(totals);
+        }
+
         let (table, secs_per_row) = if min_count >= 2 {
             ("system_minute", 60.0)
         } else {

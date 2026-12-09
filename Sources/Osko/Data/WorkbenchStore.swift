@@ -76,12 +76,19 @@ public final class WorkbenchStore {
     private let client: DaemonClient
     private let sqlite: TelemetrySQLiteReader
     private var loopTask: Task<Void, Never>?
+    private var historicalTask: Task<Void, Never>?
+    private var brushTask: Task<Void, Never>?
+    private var historicalGeneration: UInt64 = 0
+    private var brushGeneration: UInt64 = 0
     private var historyTickCounter: Int = 0
     private var bannerClearTask: Task<Void, Never>?
     private var cmdlineTask: Task<Void, Never>?
-    private var cmdlineCache: [Int32: String] = [:]
+    /// Keyed by `ProcessItemDTO.id` (`"\(pid)-\(startedUs)"`) to prevent PID-reuse contamination;
+    /// `""` sentinel records an unreadable PID so restricted PIDs are not re-queried every 2s.
+    private var cmdlineCache: [String: String] = [:]
     private let previewMode: Bool
     @ObservationIgnored private var isMainWindowVisible: Bool = false
+    @ObservationIgnored private var isMenuBarPopoverVisible: Bool = false
     @ObservationIgnored public var onLiveUpdate: (@MainActor () -> Void)?
 
     public init(
@@ -97,13 +104,34 @@ public final class WorkbenchStore {
     public func setMainWindowVisible(_ visible: Bool) {
         isMainWindowVisible = visible
         guard !previewMode else { return }
+        let justStarted = (loopTask == nil)
         start()
-        if visible {
-            Task {
+        if visible && !justStarted {
+            Task { [weak self] in
+                guard let self else { return }
                 await self.refreshLive()
-                await self.refreshHistorical(force: true)
+                self.scheduleHistoricalRefresh(force: true)
             }
         }
+    }
+
+    public func setMenuBarPopoverVisible(_ visible: Bool) {
+        isMenuBarPopoverVisible = visible
+        guard !previewMode else { return }
+        if visible {
+            start()
+            Task { [weak self] in
+                await self?.refreshLive()
+            }
+        }
+    }
+
+    private var shouldPollLiveInBackground: Bool {
+        if isMainWindowVisible || isMenuBarPopoverVisible { return true }
+        let showMenuBar = UserDefaults.standard.object(forKey: "osko.showMenuBarExtra") as? Bool ?? true
+        guard showMenuBar else { return false }
+        let modeRaw = UserDefaults.standard.string(forKey: "osko.menuBarMode") ?? MenuBarDisplayMode.compact.rawValue
+        return modeRaw != MenuBarDisplayMode.iconOnly.rawValue
     }
 
     public func start() {
@@ -116,14 +144,15 @@ public final class WorkbenchStore {
             }
             while !Task.isCancelled {
                 let isActive = self.isMainWindowVisible && (NSApp?.isActive ?? true)
-                let delaySecs: Double = isActive ? 2.0 : 3.5
+                let delaySecs: Double = isActive ? 2.0 : (self.shouldPollLiveInBackground ? 3.5 : 5.0)
                 try? await Task.sleep(for: .seconds(delaySecs))
                 if Task.isCancelled { break }
+                guard self.shouldPollLiveInBackground else { continue }
                 await self.refreshLive()
                 if self.isMainWindowVisible {
                     self.historyTickCounter += 1
                     if self.historyTickCounter % 3 == 0 {
-                        await self.refreshHistorical(force: false)
+                        self.scheduleHistoricalRefresh(force: false)
                     }
                 }
             }
@@ -133,6 +162,12 @@ public final class WorkbenchStore {
     public func stop() {
         loopTask?.cancel()
         loopTask = nil
+        historicalTask?.cancel()
+        historicalTask = nil
+        brushTask?.cancel()
+        brushTask = nil
+        cmdlineTask?.cancel()
+        cmdlineTask = nil
     }
 
     // MARK: - Data Fetching
@@ -146,6 +181,23 @@ public final class WorkbenchStore {
             }
             self.daemonConnected = true
             self.lastError = nil
+            // Prune cmdlineCache against live processes so dead/recycled PIDs never accumulate
+            if !self.cmdlineCache.isEmpty {
+                var liveIds = Set<String>()
+                for g in snap.groups {
+                    for p in g.processes {
+                        liveIds.insert(p.id)
+                    }
+                }
+                self.cmdlineCache = self.cmdlineCache.filter { liveIds.contains($0.key) }
+            }
+            // Clear stale inspector selection if the inspected process group has exited
+            if let sel = selectedGroupKey,
+               !snap.groups.isEmpty,
+               !snap.groups.contains(where: { $0.key == sel })
+            {
+                self.selectedGroupKey = nil
+            }
             self.onLiveUpdate?()
             if isMainWindowVisible,
                let sel = selectedGroupKey,
@@ -160,12 +212,32 @@ public final class WorkbenchStore {
         }
     }
 
-    public func refreshHistorical(force: Bool) async {
+    public func scheduleHistoricalRefresh(force: Bool) {
+        guard !previewMode else { return }
+        historicalTask?.cancel()
+        historicalGeneration &+= 1
+        let gen = historicalGeneration
+        historicalTask = Task { [weak self] in
+            guard let self else { return }
+            await self.refreshHistorical(force: force, expectedGeneration: gen)
+        }
+    }
+
+    public func refreshHistorical(force: Bool, expectedGeneration: UInt64? = nil) async {
+        let gen: UInt64
+        if let expectedGeneration {
+            gen = expectedGeneration
+        } else {
+            historicalGeneration &+= 1
+            gen = historicalGeneration
+        }
+
         let nowTs = Int64(Date().timeIntervalSince1970)
         let reader = self.sqlite
         let section = self.selectedSection
         let tRange = self.timelineRange
         let brush = self.brushedRange
+        let rSort = self.rangeSort
         let mWindow = self.memoryWindow
         let ioWin = self.ioWindow
 
@@ -177,6 +249,7 @@ public final class WorkbenchStore {
         async let totals24Task = reader.queryWindowTotals(from: nowTs - 86_400, to: nowTs)
 
         let (stats, inc24, ov15, ovGrowth, tot24) = await (statsTask, incidents24Task, overview15Task, overviewGrowthTask, totals24Task)
+        guard !Task.isCancelled, gen == self.historicalGeneration else { return }
         self.dbStats = stats
         self.recentIncidents24h = inc24
         self.overviewTimeline15m = ov15
@@ -188,6 +261,7 @@ public final class WorkbenchStore {
             async let ioPtsTask = reader.queryTimeline(from: fromTs, to: nowTs, maxPoints: 140)
             async let ioTotTask = reader.queryWindowTotals(from: fromTs, to: nowTs)
             let (pts, tot) = await (ioPtsTask, ioTotTask)
+            guard !Task.isCancelled, gen == self.historicalGeneration, ioWin == self.ioWindow else { return }
             self.ioTimeline = pts
             self.ioWindowTotals = tot
         }
@@ -198,11 +272,14 @@ public final class WorkbenchStore {
             let attrTo = brush?.upperBound ?? nowTs
             async let ptsTask = reader.queryTimeline(from: fromTs, to: nowTs, maxPoints: 180)
             async let incTask = reader.queryIncidents(since: fromTs, limit: 40)
-            async let appsTask = reader.queryRangeTopApps(from: attrFrom, to: attrTo, limit: 25)
+            async let appsTask = reader.queryRangeTopApps(from: attrFrom, to: attrTo, limit: 25, sortBy: rSort)
             let (pts, incs, apps) = await (ptsTask, incTask, appsTask)
+            guard !Task.isCancelled, gen == self.historicalGeneration, tRange == self.timelineRange else { return }
             self.timelinePoints = pts
             self.timelineIncidents = incs
-            self.rangeTopApps = apps
+            if brush == self.brushedRange && rSort == self.rangeSort {
+                self.rangeTopApps = apps
+            }
         }
 
         if force || section == .memory {
@@ -210,6 +287,7 @@ public final class WorkbenchStore {
             async let mPtsTask = reader.queryTimeline(from: fromTs, to: nowTs, maxPoints: 160)
             async let mGrowthTask = reader.queryMemoryGrowth(from: fromTs, to: nowTs, limit: 25)
             let (mPts, mGrowth) = await (mPtsTask, mGrowthTask)
+            guard !Task.isCancelled, gen == self.historicalGeneration, mWindow == self.memoryWindow else { return }
             self.memoryTimeline = mPts
             self.memoryGrowth = mGrowth
         }
@@ -219,44 +297,58 @@ public final class WorkbenchStore {
 
     public func selectSection(_ section: WorkbenchSection) {
         selectedSection = section
-        if !previewMode {
-            Task { await refreshHistorical(force: true) }
-        }
+        scheduleHistoricalRefresh(force: true)
     }
 
     public func selectTimelineRange(_ range: TimeRangePreset) {
         timelineRange = range
         brushedRange = nil
-        if !previewMode {
-            Task { await refreshHistorical(force: true) }
-        }
+        brushTask?.cancel()
+        scheduleHistoricalRefresh(force: true)
+    }
+
+    public func selectRangeSort(_ sort: RangeSortKey) {
+        rangeSort = sort
+        refreshRangeAttribution()
     }
 
     public func setBrushedRange(_ range: ClosedRange<Int64>?) {
         brushedRange = range
+        refreshRangeAttribution()
+    }
+
+    private func refreshRangeAttribution() {
         guard !previewMode else { return }
+        brushTask?.cancel()
+        brushGeneration &+= 1
+        let gen = brushGeneration
+        let range = brushedRange
+        let sort = rangeSort
+        let tRange = timelineRange
         let nowTs = Int64(Date().timeIntervalSince1970)
-        let fromTs = range?.lowerBound ?? (nowTs - timelineRange.seconds)
+        let fromTs = range?.lowerBound ?? (nowTs - tRange.seconds)
         let toTs = range?.upperBound ?? nowTs
         let reader = self.sqlite
-        Task {
-            let apps = await reader.queryRangeTopApps(from: fromTs, to: toTs, limit: 25)
+        brushTask = Task { [weak self] in
+            let apps = await reader.queryRangeTopApps(from: fromTs, to: toTs, limit: 25, sortBy: sort)
+            guard let self,
+                  !Task.isCancelled,
+                  gen == self.brushGeneration,
+                  self.brushedRange == range,
+                  self.rangeSort == sort
+            else { return }
             self.rangeTopApps = apps
         }
     }
 
     public func selectMemoryWindow(_ window: MemoryWindowPreset) {
         memoryWindow = window
-        if !previewMode {
-            Task { await refreshHistorical(force: true) }
-        }
+        scheduleHistoricalRefresh(force: true)
     }
 
     public func selectIoWindow(_ window: MemoryWindowPreset) {
         ioWindow = window
-        if !previewMode {
-            Task { await refreshHistorical(force: true) }
-        }
+        scheduleHistoricalRefresh(force: true)
     }
 
     public var topDiskGroups: [AppGroupDTO] {
@@ -282,12 +374,13 @@ public final class WorkbenchStore {
         } else {
             timelineRange = .d7
         }
-        let pad: Int64 = max(20, (incident.endTs - incident.startTs) / 4)
-        brushedRange = (incident.startTs - pad)...min(nowTs, incident.endTs + pad)
+        let safeEnd = max(incident.startTs, incident.endTs)
+        let pad: Int64 = max(20, (safeEnd - incident.startTs) / 4)
+        let lo = incident.startTs - pad
+        let hi = max(lo + 5, min(nowTs, safeEnd + pad))
+        brushedRange = lo...hi
         selectedSection = .timeline
-        if !previewMode {
-            Task { await refreshHistorical(force: true) }
-        }
+        scheduleHistoricalRefresh(force: true)
     }
 
     public func inspectApp(key: String) {
@@ -309,21 +402,35 @@ public final class WorkbenchStore {
 
     private func scheduleCmdlineFetch(for group: AppGroupDTO) {
         guard !previewMode else { return }
-        let pidsToFetch = group.processes.prefix(32).map(\.pid).filter { cmdlineCache[$0] == nil }
-        guard !pidsToFetch.isEmpty else {
-            inspectedCmdlines = cmdlineCache
+        let slice = Array(group.processes.prefix(32))
+        let toFetch = slice.filter { cmdlineCache[$0.id] == nil }
+        if toFetch.isEmpty {
+            publishInspectedCmdlines(for: slice)
             return
         }
         cmdlineTask?.cancel()
         let cli = self.client
+        let pidsToFetch = toFetch.map(\.pid)
         cmdlineTask = Task { [weak self] in
             guard let self else { return }
-            if let map = try? await cli.fetchCmdlines(pids: pidsToFetch) {
-                for (pid, cmd) in map {
-                    self.cmdlineCache[pid] = cmd
+            if let map = try? await cli.fetchCmdlines(pids: pidsToFetch), !Task.isCancelled {
+                for proc in toFetch {
+                    self.cmdlineCache[proc.id] = map[proc.pid] ?? ""
                 }
-                self.inspectedCmdlines = self.cmdlineCache
+                self.publishInspectedCmdlines(for: slice)
             }
+        }
+    }
+
+    private func publishInspectedCmdlines(for processes: [ProcessItemDTO]) {
+        var next: [Int32: String] = [:]
+        for proc in processes {
+            if let cmd = cmdlineCache[proc.id], !cmd.isEmpty {
+                next[proc.pid] = cmd
+            }
+        }
+        if inspectedCmdlines != next {
+            inspectedCmdlines = next
         }
     }
 
@@ -360,10 +467,17 @@ public final class WorkbenchStore {
     }
 
     public func stopDaemon() {
-        Task {
+        guard !daemonLaunching else { return }
+        daemonLaunching = true
+        Task { [weak self] in
+            guard let self else { return }
             let outcome = await DaemonManager.stop()
-            daemonConnected = false
-            showToast(outcome.message, isError: !outcome.success)
+            if outcome.success {
+                self.daemonConnected = false
+                self.onLiveUpdate?()
+            }
+            self.showToast(outcome.message, isError: !outcome.success)
+            self.daemonLaunching = false
         }
     }
 
@@ -381,8 +495,22 @@ public final class WorkbenchStore {
         }
     }
 
-    public func terminateProcess(pid: Int32, uid: UInt32, name: String, force: Bool) {
-        let res = ProcessActions.terminateProcess(pid: pid, uid: uid, name: name, force: force)
+    public func terminateProcess(
+        pid: Int32,
+        uid: UInt32,
+        startedUs: UInt64? = nil,
+        name: String,
+        path: String? = nil,
+        force: Bool
+    ) {
+        let res = ProcessActions.terminateProcess(
+            pid: pid,
+            uid: uid,
+            startedUs: startedUs,
+            name: name,
+            path: path,
+            force: force
+        )
         switch res {
         case .succeeded(let msg):
             showToast(msg, isError: false)
@@ -471,9 +599,11 @@ public final class WorkbenchStore {
 
     public var filteredDevServices: [DevServiceDTO] {
         guard let devs = liveSnapshot?.devServices else { return [] }
+        let namedRuntimes: Set<String> = ["python", "node", "rust", "swift", "go", "java", "docker", "db", "lsp", "tunnel"]
         switch devRuntimeFilter {
         case "all": return devs
         case "listening": return devs.filter { !$0.ports.isEmpty }
+        case "server": return devs.filter { !namedRuntimes.contains($0.runtime) }
         default: return devs.filter { $0.runtime == devRuntimeFilter }
         }
     }
@@ -488,7 +618,7 @@ public final class WorkbenchStore {
     }
 
     public var healthVerdict: (headline: String, detail: String, isWarning: Bool, latestIncident: IncidentDTO?) {
-        guard let snap = liveSnapshot else {
+        guard daemonConnected, let snap = liveSnapshot else {
             if let stats = dbStats, stats.hotRows + stats.minuteRows > 0 {
                 return (
                     L("Background Daemon Stopped", "后台服务未运行"),

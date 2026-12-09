@@ -194,5 +194,119 @@ mod tests {
         let swap_emitted = detector.observe(&sample_host(240, 20.0, 800 * 1_048_576, 1), &hog);
         assert_eq!(swap_emitted.len(), 1);
         assert_eq!(swap_emitted[0].kind, "swap_surge");
+
+        // Single-app CPU spike (>= 200% with low host CPU) records app peak and flushes cleanly on shutdown
+        let low_host = sample_host(300, 24.0, 800 * 1_048_576, 1);
+        let nan_app = sample_group("app:/Applications/Broken.app", "Broken", f64::NAN, 100);
+        let pair = vec![nan_app, hog[0].clone()];
+        assert!(detector.observe(&low_host, &pair).is_empty());
+        assert!(detector.observe(&sample_host(305, 25.0, 800 * 1_048_576, 1), &pair).is_empty());
+        assert!(detector.observe(&sample_host(310, 26.0, 800 * 1_048_576, 1), &pair).is_empty());
+        let flushed = detector.flush_active();
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].kind, "cpu_spike");
+        assert!(flushed[0].peak_value >= 200.0);
+        assert_eq!(flushed[0].primary_app_name.as_deref(), Some("Hog"));
+    }
+
+    #[test]
+    fn sqlite_rollup_backfill_hour_tier_queries_and_app_prune() {
+        let dir = std::env::temp_dir().join(format!("osko-test-hour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_file = dir.join("telemetry.sqlite");
+        let mut db = TelemetryDb::open_rw(&db_file).expect("open db");
+
+        let base_hour: i64 = 1_760_000_400; // aligned to 3600
+        assert_eq!(base_hour % 3600, 0);
+
+        // Write two hours of minute data where app mem_end rises then drops in hour 0,
+        // and rises further in hour 1, verifying app_hour.mem_end uses latest ts (not MAX)
+        for h in 0..2 {
+            let h_ts = base_hour + h * 3600;
+            for m in 0..3 {
+                let ts = h_ts + m * 60;
+                let sys = MinuteSystemRow {
+                    ts,
+                    cpu_avg: 20.0,
+                    cpu_user: 15.0,
+                    cpu_system: 5.0,
+                    cpu_peak: 30.0,
+                    mem_used: 20 * 1_073_741_824,
+                    mem_app: 12 * 1_073_741_824,
+                    mem_wired: 4 * 1_073_741_824,
+                    mem_compressed: 4 * 1_073_741_824,
+                    mem_cached: 8 * 1_073_741_824,
+                    mem_physical: 64 * 1_073_741_824,
+                    swap_used: 0,
+                    mem_pressure_max: 1,
+                    gpu_pct: Some(10.0),
+                    disk_read_bps: 1_000_000.0,
+                    disk_write_bps: 500_000.0,
+                    net_in_bps: 100_000.0,
+                    net_out_bps: 50_000.0,
+                    power_watts: Some(12.0),
+                    battery_pct: Some(80.0),
+                    cpu_temp_c: Some(50.0),
+                    gpu_temp_c: Some(45.0),
+                    fan_rpm_max: Some(1200.0),
+                    thermal_max: 0,
+                    load_1m: 2.0,
+                    sample_count: 12,
+                };
+                // Hour 0: 1G -> 4G peak -> 2G end. Hour 1: 2G -> 3G -> 5G end.
+                let mem_end = match (h, m) {
+                    (0, 0) => 1_073_741_824,
+                    (0, 1) => 4 * 1_073_741_824,
+                    (0, 2) => 2 * 1_073_741_824,
+                    (1, 0) => 2 * 1_073_741_824,
+                    (1, 1) => 3 * 1_073_741_824,
+                    _ => 5 * 1_073_741_824,
+                };
+                let apps = vec![MinuteAppRow {
+                    app_key: "app:/Applications/Steady.app".into(),
+                    name: "Steady".into(),
+                    bundle_id: None,
+                    bundle_path: Some("/Applications/Steady.app".into()),
+                    category: "application".into(),
+                    cpu_avg: 10.0,
+                    cpu_peak: 20.0,
+                    mem_avg: mem_end,
+                    mem_peak: mem_end,
+                    mem_end,
+                    wakeups_avg: 10.0,
+                    disk_bytes: 1_000_000,
+                    proc_count: 1,
+                }];
+                db.write_minute(&sys, &apps).expect("write minute");
+            }
+        }
+
+        // Backfill both hours at once
+        let rolled = db.rollup_pending_hours(base_hour + 2 * 3600).expect("backfill");
+        assert_eq!(rolled, 2);
+
+        // Query across a >48h span so hour tier is selected; delta should be 5G - 2G = +3G (NOT 5G - 4G!)
+        let growth = db
+            .query_memory_growth(base_hour, base_hour + 72 * 3600, 10)
+            .expect("hour growth");
+        assert_eq!(growth.len(), 1);
+        assert_eq!(growth[0].start_bytes, 2 * 1_073_741_824);
+        assert_eq!(growth[0].end_bytes, 5 * 1_073_741_824);
+        assert_eq!(growth[0].delta_bytes, 3 * 1_073_741_824);
+
+        // Window totals across >48h span should use system_hour weighted by minutes * 60
+        let totals = db
+            .query_window_totals(base_hour, base_hour + 72 * 3600)
+            .expect("hour totals");
+        // 2 hours * 3 minutes * 60s * 1_000_000 B/s = 360_000_000 B
+        assert_eq!(totals.disk_read_bytes, 360_000_000);
+
+        // Pruning far in the future should also prune orphaned apps rows
+        db.prune(base_hour + 60 * 86_400).expect("prune");
+        let stats = db.query_stats();
+        assert_eq!(stats.hour_rows, 0);
+        assert_eq!(stats.minute_rows, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

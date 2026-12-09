@@ -1,4 +1,7 @@
-import "./analytics.js";
+// Load analytics dynamically so privacy/ad blockers can never abort page interactivity.
+import("./analytics.js").catch(() => {});
+
+document.documentElement.classList.add("js");
 
 const state = {
   theme: "light",
@@ -12,6 +15,30 @@ const moduleTabs = Array.from(document.querySelectorAll("[data-module-tab]"));
 const themeButtons = Array.from(document.querySelectorAll("[data-theme-btn]"));
 const syncedImages = Array.from(document.querySelectorAll("[data-plate-id]"));
 const plateContainers = Array.from(document.querySelectorAll("[data-sync-plate]"));
+const liveStatus = document.querySelector("[data-live-status]");
+
+function bindTablistKeyboard(tabs, onSelect) {
+  for (const [idx, tab] of tabs.entries()) {
+    tab.addEventListener("keydown", (event) => {
+      let targetIdx = null;
+      if (event.key === "ArrowRight") {
+        targetIdx = (idx + 1) % tabs.length;
+      } else if (event.key === "ArrowLeft") {
+        targetIdx = (idx - 1 + tabs.length) % tabs.length;
+      } else if (event.key === "Home") {
+        targetIdx = 0;
+      } else if (event.key === "End") {
+        targetIdx = tabs.length - 1;
+      }
+      if (targetIdx !== null) {
+        event.preventDefault();
+        const next = tabs[targetIdx];
+        next.focus();
+        onSelect(next);
+      }
+    });
+  }
+}
 
 function applyTheme(theme) {
   state.theme = theme === "dark" ? "dark" : "light";
@@ -41,13 +68,18 @@ function selectModule(id) {
     const isActive = tab.dataset.moduleTab === id;
     tab.setAttribute("aria-selected", String(isActive));
     tab.tabIndex = isActive ? 0 : -1;
-    if (isActive && stageImg && stageCaption) {
-      stageImg.src = `/assets/${id}-${state.theme}.webp`;
-      stageImg.alt = tab.dataset.alt || "";
-      stageImg.width = id === "menubar" ? 740 : 1760;
-      stageImg.height = id === "menubar" ? 961 : 1149;
-      stageImg.classList.toggle("stage-plate--menubar", id === "menubar");
-      stageCaption.textContent = tab.dataset.caption || "";
+    if (isActive) {
+      if (stageFrame && tab.id) {
+        stageFrame.setAttribute("aria-labelledby", tab.id);
+      }
+      if (stageImg && stageCaption) {
+        stageImg.src = `/assets/${id}-${state.theme}.webp`;
+        stageImg.alt = tab.dataset.alt || "";
+        stageImg.width = id === "menubar" ? 740 : 1760;
+        stageImg.height = id === "menubar" ? 961 : 1149;
+        stageImg.classList.toggle("stage-plate--menubar", id === "menubar");
+        stageCaption.textContent = tab.dataset.caption || "";
+      }
     }
   }
 }
@@ -56,56 +88,53 @@ for (const btn of themeButtons) {
   btn.addEventListener("click", () => applyTheme(btn.dataset.themeBtn));
 }
 
-for (const [idx, tab] of moduleTabs.entries()) {
+for (const tab of moduleTabs) {
   tab.addEventListener("click", () => selectModule(tab.dataset.moduleTab));
-  tab.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      const delta = event.key === "ArrowRight" ? 1 : -1;
-      const next = moduleTabs[(idx + delta + moduleTabs.length) % moduleTabs.length];
-      next.focus();
-      selectModule(next.dataset.moduleTab);
-    }
-  });
 }
+bindTablistKeyboard(moduleTabs, (tab) => selectModule(tab.dataset.moduleTab));
 
-// Interactive CLI command switcher
+// Interactive CLI command switcher (panels stay pre-rendered in DOM for progressive enhancement)
 const cliTabs = Array.from(document.querySelectorAll("[data-cli-tab]"));
-const cliCmdEl = document.querySelector("[data-cli-cmd]");
-const cliOutEl = document.querySelector("[data-cli-output]");
-const cliCopyBtn = document.querySelector("[data-cli-copy]");
+const cliPanels = Array.from(document.querySelectorAll("[data-cli-panel]"));
 
 function selectCli(key) {
   for (const tab of cliTabs) {
     const active = tab.dataset.cliTab === key;
     tab.setAttribute("aria-selected", String(active));
-    if (active && cliCmdEl && cliOutEl) {
-      const cmd = tab.dataset.cmd || "";
-      cliCmdEl.textContent = cmd;
-      cliOutEl.textContent = tab.dataset.output || "";
-      if (cliCopyBtn) {
-        cliCopyBtn.dataset.copyText = cmd;
-      }
-    }
+    tab.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of cliPanels) {
+    panel.hidden = panel.dataset.cliPanel !== key;
   }
 }
 
 for (const tab of cliTabs) {
   tab.addEventListener("click", () => selectCli(tab.dataset.cliTab));
 }
+bindTablistKeyboard(cliTabs, (tab) => selectCli(tab.dataset.cliTab));
 
-// Copy-to-clipboard buttons
+// Copy-to-clipboard buttons with per-button timer deduplication and live-region announcement
+const copyTimers = new WeakMap();
 for (const btn of document.querySelectorAll("[data-copy-text]")) {
   btn.addEventListener("click", async () => {
     const text = btn.dataset.copyText || "";
     const original = btn.dataset.copyLabel || btn.textContent;
     const done = btn.dataset.copiedLabel || "Copied";
+    const prevTimer = copyTimers.get(btn);
+    if (prevTimer) {
+      window.clearTimeout(prevTimer);
+    }
     try {
       await navigator.clipboard.writeText(text);
       btn.textContent = done;
-      window.setTimeout(() => {
+      if (liveStatus) {
+        liveStatus.textContent = `${done}: ${text.split("\n")[0]}`;
+      }
+      const timer = window.setTimeout(() => {
         btn.textContent = original;
+        copyTimers.delete(btn);
       }, 1600);
+      copyTimers.set(btn, timer);
     } catch {
       btn.textContent = original;
     }

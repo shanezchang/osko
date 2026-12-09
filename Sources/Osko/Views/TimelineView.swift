@@ -105,7 +105,7 @@ struct TimelineView: View {
                         ForEach(RangeSortKey.allCases) { key in
                             let active = store.rangeSort == key
                             Button {
-                                store.rangeSort = key
+                                store.selectRangeSort(key)
                             } label: {
                                 Text(key.label)
                                     .font(.system(size: 11, weight: active ? .semibold : .regular))
@@ -115,6 +115,7 @@ struct TimelineView: View {
                                     .background(Capsule().fill(active ? LoadTheme.selectionFill(scheme) : Color.clear))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
                         }
                     }
                 }
@@ -237,16 +238,15 @@ struct MultiTrackTimelineCard: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 220)
                 } else {
-                    ZStack(alignment: .topLeading) {
-                        TimelineTracksCanvasLayer(points: points, incidents: incidents)
-                        TimelineOverlayLayer(
-                            points: points,
-                            brushedRange: brushedRange,
-                            hover: hover,
-                            onBrushCommit: onBrushCommit
-                        )
-                    }
-                    .frame(height: 96 + 82 + 74 + 72 + 30 + 72)
+                    TimelineTracksCanvasLayer(points: points, incidents: incidents)
+                        .overlay {
+                            TimelineOverlayLayer(
+                                points: points,
+                                brushedRange: brushedRange,
+                                hover: hover,
+                                onBrushCommit: onBrushCommit
+                            )
+                        }
 
                     timeAxisLabels
                 }
@@ -286,42 +286,45 @@ private struct TimelineReadoutBar: View {
 
     var body: some View {
         let p = hoveredPoint ?? points.last
-        HStack(spacing: 14) {
-            if let p {
-                Text(rangePreset == .d7 ? MetricFormat.clockMDHM(p.ts) : MetricFormat.clockHMS(p.ts))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(hoveredPoint != nil ? .primary : .secondary)
-                    .frame(width: rangePreset == .d7 ? 96 : 68, alignment: .leading)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                if let p {
+                    Text(rangePreset == .d7 ? MetricFormat.clockMDHM(p.ts) : MetricFormat.clockHMS(p.ts))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(hoveredPoint != nil ? .primary : .secondary)
+                        .lineLimit(1)
+                        .frame(width: rangePreset == .d7 ? 96 : 68, alignment: .leading)
 
-                readoutChip("CPU", MetricFormat.percent(p.cpuTotal), LoadTheme.userCPU(scheme))
-                readoutChip(L("Mem", "内存"), MetricFormat.memory(p.memUsed), LoadTheme.memoryApp(scheme))
-                if p.swapUsed > 0 {
-                    readoutChip("Swap", MetricFormat.memory(p.swapUsed), LoadTheme.critical(scheme))
+                    readoutChip("CPU", MetricFormat.percent(p.cpuTotal), LoadTheme.userCPU(scheme))
+                    readoutChip(L("Mem", "内存"), MetricFormat.memory(p.memUsed), LoadTheme.memoryApp(scheme))
+                    if p.swapUsed > 0 {
+                        readoutChip("Swap", MetricFormat.memory(p.swapUsed), LoadTheme.critical(scheme))
+                    }
+                    if let w = p.powerWatts {
+                        readoutChip(L("Power", "功耗"), String(format: "%.1f W", w), LoadTheme.systemCPU(scheme))
+                    }
+                    if let ct = p.cpuTempC {
+                        readoutChip(L("Temp", "温度"), String(format: "%.0f°C", ct), LoadTheme.critical(scheme))
+                    }
+                    if let g = p.gpuPct {
+                        readoutChip("GPU", String(format: "%.0f%%", g), LoadTheme.gpuSlate(scheme))
+                    }
+                    readoutChip(L("Disk", "磁盘"), MetricFormat.rate(p.diskReadBps + p.diskWriteBps), LoadTheme.userCPU(scheme))
+                    readoutChip(L("Net", "网络"), MetricFormat.rate(p.netInBps + p.netOutBps), LoadTheme.memoryApp(scheme))
+                } else {
+                    Text(L("Historical Timeline", "历史时间轴")).font(.system(size: 12.5, weight: .semibold))
                 }
-                if let w = p.powerWatts {
-                    readoutChip(L("Power", "功耗"), String(format: "%.1f W", w), LoadTheme.systemCPU(scheme))
-                }
-                if let ct = p.cpuTempC {
-                    readoutChip("CPU", String(format: "%.0f°C", ct), LoadTheme.critical(scheme))
-                }
-                if let g = p.gpuPct {
-                    readoutChip("GPU", String(format: "%.0f%%", g), LoadTheme.gpuSlate(scheme))
-                }
-                readoutChip(L("Disk", "磁盘"), MetricFormat.rate(p.diskReadBps + p.diskWriteBps), LoadTheme.userCPU(scheme))
-                readoutChip(L("Net", "网络"), MetricFormat.rate(p.netInBps + p.netOutBps), LoadTheme.memoryApp(scheme))
-            } else {
-                Text(L("Historical Timeline", "历史时间轴")).font(.system(size: 12.5, weight: .semibold))
             }
-            Spacer()
         }
     }
 
     private func readoutChip(_ label: String, _ value: String, _ color: Color) -> some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+            Text(label).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            Text(value).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -335,9 +338,13 @@ private struct TimelineTracksCanvasLayer: View {
     var body: some View {
         let firstTs = points.first?.ts ?? 0
         let lastTs = max(firstTs + 1, points.last?.ts ?? 1)
+        let timestamps = points.map(\.ts)
+        let gapThreshold = TimelineMath.gapThreshold(for: timestamps)
         let physGiB = max(1.0, Double(points.map(\.memPhysical).max() ?? 1) / 1_073_741_824.0)
         let maxWatts = max(40.0, (points.compactMap(\.powerWatts).max() ?? 40.0) * 1.15)
         let maxIO = max(1_048_576.0, points.map { max($0.diskReadBps + $0.diskWriteBps, $0.netInBps + $0.netOutBps) }.max() ?? 1_048_576.0)
+        let peakCpu = points.map(\.cpuTotal).max() ?? 0
+        let peakMem = points.map(\.memUsed).max() ?? 0
 
         VStack(spacing: 10) {
             // Track 1: CPU User + System + Incident bands
@@ -347,6 +354,7 @@ private struct TimelineTracksCanvasLayer: View {
                     drawIncidentBands(ctx: ctx, size: size, firstTs: firstTs, lastTs: lastTs)
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map(\.cpuTotal),
                         maxVal: 100.0,
                         color: LoadTheme.userCPU(scheme),
@@ -354,6 +362,7 @@ private struct TimelineTracksCanvasLayer: View {
                     )
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map(\.cpuSystem),
                         maxVal: 100.0,
                         color: LoadTheme.systemCPU(scheme),
@@ -373,6 +382,7 @@ private struct TimelineTracksCanvasLayer: View {
                     drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fG", physGiB), String(format: "%.0fG", physGiB / 2), "0"])
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map { Double($0.memUsed) / 1_073_741_824.0 },
                         maxVal: physGiB,
                         color: LoadTheme.memoryApp(scheme),
@@ -380,6 +390,7 @@ private struct TimelineTracksCanvasLayer: View {
                     )
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map { Double($0.memCompressed) / 1_073_741_824.0 },
                         maxVal: physGiB,
                         color: LoadTheme.memoryCompressed(scheme),
@@ -390,6 +401,7 @@ private struct TimelineTracksCanvasLayer: View {
                     if (swaps.max() ?? 0) > 0.05 {
                         drawSplineSeries(
                             ctx: ctx, size: size,
+                            timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                             values: swaps,
                             maxVal: physGiB,
                             color: LoadTheme.critical(scheme),
@@ -411,6 +423,7 @@ private struct TimelineTracksCanvasLayer: View {
                     drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fW", maxWatts), String(format: "%.0fW", maxWatts / 2), "0"])
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map { $0.powerWatts ?? 0 },
                         maxVal: maxWatts,
                         color: LoadTheme.systemCPU(scheme),
@@ -420,6 +433,7 @@ private struct TimelineTracksCanvasLayer: View {
                     if (temps.max() ?? 0) > 1.0 {
                         drawSplineSeries(
                             ctx: ctx, size: size,
+                            timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                             values: temps,
                             maxVal: maxWatts,
                             color: LoadTheme.critical(scheme),
@@ -440,6 +454,7 @@ private struct TimelineTracksCanvasLayer: View {
                     drawGrid(ctx: ctx, size: size, labels: [MetricFormat.rate(maxIO), MetricFormat.rate(maxIO / 2), "0"])
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map { $0.diskReadBps + $0.diskWriteBps },
                         maxVal: maxIO,
                         color: LoadTheme.userCPU(scheme),
@@ -447,6 +462,7 @@ private struct TimelineTracksCanvasLayer: View {
                     )
                     drawSplineSeries(
                         ctx: ctx, size: size,
+                        timestamps: timestamps, firstTs: firstTs, lastTs: lastTs, gapThreshold: gapThreshold,
                         values: points.map { $0.netInBps + $0.netOutBps },
                         maxVal: maxIO,
                         color: LoadTheme.memoryApp(scheme),
@@ -457,6 +473,11 @@ private struct TimelineTracksCanvasLayer: View {
             }
         }
         .drawingGroup()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L(
+            "Synchronized 4-track telemetry chart: \(points.count) samples, peak CPU \(MetricFormat.percent(peakCpu, decimals: 0)), peak memory \(MetricFormat.memory(peakMem)), \(incidents.count) incidents",
+            "同步四轨遥测图表：\(points.count) 个样本，CPU 峰值 \(MetricFormat.percent(peakCpu, decimals: 0))，内存峰值 \(MetricFormat.memory(peakMem))，\(incidents.count) 条异常"
+        ))
     }
 
     private func trackBox<Content: View>(
@@ -523,6 +544,10 @@ private struct TimelineTracksCanvasLayer: View {
     private func drawSplineSeries(
         ctx: GraphicsContext,
         size: CGSize,
+        timestamps: [Int64],
+        firstTs: Int64,
+        lastTs: Int64,
+        gapThreshold: Int64,
         values: [Double],
         maxVal: Double,
         color: Color,
@@ -530,37 +555,99 @@ private struct TimelineTracksCanvasLayer: View {
         lineWidth: CGFloat = 1.7,
         dashed: Bool = false
     ) {
-        guard values.count >= 2, maxVal > 0 else { return }
+        guard values.count >= 2, values.count == timestamps.count, maxVal > 0 else { return }
         let topPad: CGFloat = 6
         let botPad: CGFloat = 6
         let usableH = max(1, size.height - topPad - botPad)
-
-        let pts: [CGPoint] = values.enumerated().map { idx, val in
-            let x = size.width * CGFloat(idx) / CGFloat(values.count - 1)
-            let norm = max(0, min(1, val / maxVal))
-            let y = topPad + usableH * CGFloat(1.0 - norm)
-            return CGPoint(x: x, y: y)
-        }
-
-        let line = MonotoneSpline.path(through: pts)
-        if fill, let first = pts.first, let last = pts.last {
-            var area = line
-            area.addLine(to: CGPoint(x: last.x, y: size.height))
-            area.addLine(to: CGPoint(x: first.x, y: size.height))
-            area.closeSubpath()
-            ctx.fill(
-                area,
-                with: .linearGradient(
-                    Gradient(colors: [color.opacity(0.24), color.opacity(0.01)]),
-                    startPoint: CGPoint(x: 0, y: topPad),
-                    endPoint: CGPoint(x: 0, y: size.height)
-                )
-            )
-        }
+        let span = max(1.0, Double(lastTs - firstTs))
         let style = dashed
             ? StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [5, 3])
             : StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-        ctx.stroke(line, with: .color(color), style: style)
+
+        // Split into contiguous segments on sleep/downtime gaps and map X strictly by timestamp
+        // so splines align 1:1 with time axis labels, incident bands, and drag-to-brush selection.
+        let segments = TimelineMath.segments(timestamps: timestamps, gapThreshold: gapThreshold)
+        for seg in segments {
+            let pts: [CGPoint] = seg.map { idx in
+                let x = size.width * CGFloat(max(0.0, min(1.0, Double(timestamps[idx] - firstTs) / span)))
+                let v = values[idx].isFinite ? values[idx] : 0
+                let norm = max(0, min(1, v / maxVal))
+                let y = topPad + usableH * CGFloat(1.0 - norm)
+                return CGPoint(x: x, y: y)
+            }
+            if pts.count == 1, let single = pts.first {
+                let dot = Path(ellipseIn: CGRect(x: single.x - 1.5, y: single.y - 1.5, width: 3, height: 3))
+                ctx.fill(dot, with: .color(color))
+                continue
+            }
+            let line = MonotoneSpline.path(through: pts)
+            if fill, let first = pts.first, let last = pts.last {
+                var area = line
+                area.addLine(to: CGPoint(x: last.x, y: size.height))
+                area.addLine(to: CGPoint(x: first.x, y: size.height))
+                area.closeSubpath()
+                ctx.fill(
+                    area,
+                    with: .linearGradient(
+                        Gradient(colors: [color.opacity(0.24), color.opacity(0.01)]),
+                        startPoint: CGPoint(x: 0, y: topPad),
+                        endPoint: CGPoint(x: 0, y: size.height)
+                    )
+                )
+            }
+            ctx.stroke(line, with: .color(color), style: style)
+        }
+    }
+}
+
+/// Shared timestamp-spacing and gap-segmentation helpers for synchronized timeline and memory charts.
+enum TimelineMath {
+    static func gapThreshold(for timestamps: [Int64]) -> Int64 {
+        guard timestamps.count >= 3 else { return 300 }
+        var deltas: [Int64] = []
+        deltas.reserveCapacity(timestamps.count - 1)
+        for i in 1..<timestamps.count {
+            let d = timestamps[i] - timestamps[i - 1]
+            if d > 0 { deltas.append(d) }
+        }
+        guard !deltas.isEmpty else { return 300 }
+        deltas.sort()
+        let median = deltas[deltas.count / 2]
+        return max(180, median * 4)
+    }
+
+    static func segments(timestamps: [Int64], gapThreshold: Int64) -> [[Int]] {
+        guard !timestamps.isEmpty else { return [] }
+        var result: [[Int]] = []
+        var current: [Int] = [0]
+        for i in 1..<timestamps.count {
+            if timestamps[i] - timestamps[i - 1] > gapThreshold {
+                result.append(current)
+                current = [i]
+            } else {
+                current.append(i)
+            }
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    static func nearestIndex(in points: [TimelinePointDTO], to targetTs: Int64) -> Int {
+        guard points.count > 1 else { return 0 }
+        var lo = 0
+        var hi = points.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if points[mid].ts < targetTs {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo == 0 { return 0 }
+        let prevDiff = abs(points[lo - 1].ts - targetTs)
+        let currDiff = abs(points[lo].ts - targetTs)
+        return prevDiff <= currDiff ? (lo - 1) : lo
     }
 }
 
@@ -599,8 +686,10 @@ private struct TimelineOverlayLayer: View {
                         .allowsHitTesting(false)
                 }
 
-                if let idx = hover.hoveredIndex, points.count > 1 {
-                    let x = width * CGFloat(idx) / CGFloat(points.count - 1)
+                if let idx = hover.hoveredIndex, points.indices.contains(idx), points.count > 1 {
+                    let span = max(1.0, Double(lastTs - firstTs))
+                    let frac = max(0.0, min(1.0, Double(points[idx].ts - firstTs) / span))
+                    let x = width * CGFloat(frac)
                     Rectangle()
                         .fill(Color.primary.opacity(0.35))
                         .frame(width: 1, height: geo.size.height)
@@ -613,7 +702,8 @@ private struct TimelineOverlayLayer: View {
                 switch phase {
                 case .active(let loc):
                     let frac = max(0, min(1, Double(loc.x / width)))
-                    let nextIdx = Int((frac * Double(points.count - 1)).rounded())
+                    let targetTs = firstTs + Int64((frac * Double(lastTs - firstTs)).rounded())
+                    let nextIdx = TimelineMath.nearestIndex(in: points, to: targetTs)
                     if hover.hoveredIndex != nextIdx {
                         hover.hoveredIndex = nextIdx
                     }
@@ -630,7 +720,8 @@ private struct TimelineOverlayLayer: View {
                         let curF = max(0, min(1, Double(val.location.x / width)))
                         hover.dragStartFraction = startF
                         hover.dragCurrentFraction = curF
-                        hover.hoveredIndex = Int((curF * Double(points.count - 1)).rounded())
+                        let targetTs = firstTs + Int64((curF * Double(lastTs - firstTs)).rounded())
+                        hover.hoveredIndex = TimelineMath.nearestIndex(in: points, to: targetTs)
                     }
                     .onEnded { val in
                         let startF = max(0, min(1, Double(val.startLocation.x / width)))

@@ -1,14 +1,24 @@
 // Only the production Osko website participates; previews, forks, and local demos stay untracked.
 const ALLOWED_ORIGIN = "https://osko-mac.vercel.app";
-const ALLOWED_HOSTNAME = "osko-mac.vercel.app";
 const ALLOWED_PATHS = ["/", "/zh/"];
 
-export function analyticsAllowed(loc, nav) {
+function isDntEnabled(nav, win) {
+  const candidates = [nav?.doNotTrack, win?.doNotTrack, nav?.msDoNotTrack];
+  return candidates.some((val) => val === "1" || val === "yes");
+}
+
+export function analyticsAllowed(loc, nav, win = undefined) {
+  const origin =
+    loc?.origin ||
+    (loc?.protocol && loc?.hostname
+      ? `${loc.protocol}//${loc.hostname}${loc.port ? `:${loc.port}` : ""}`
+      : "");
+  const pathname = loc?.pathname ?? "/";
   return (
-    loc.hostname === ALLOWED_HOSTNAME &&
-    loc.protocol === "https:" &&
-    nav.doNotTrack !== "1" &&
-    nav.globalPrivacyControl !== true
+    origin === ALLOWED_ORIGIN &&
+    ALLOWED_PATHS.includes(pathname) &&
+    !isDntEnabled(nav, win) &&
+    nav?.globalPrivacyControl !== true
   );
 }
 
@@ -30,7 +40,7 @@ export function sanitizeEvent(event) {
   }
 }
 
-if (typeof window !== "undefined" && analyticsAllowed(location, navigator)) {
+if (typeof window !== "undefined" && analyticsAllowed(location, navigator, window)) {
   // Keep analytics isolated so network or blocker errors never affect the page.
   import("./vercel-analytics.mjs")
     .then(({ inject }) =>

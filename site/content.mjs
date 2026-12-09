@@ -1,4 +1,6 @@
-export const SITE_ORIGIN = process.env.SITE_URL || "https://osko-mac.vercel.app";
+export const SITE_ORIGIN = new URL(
+  process.env.SITE_URL || "https://osko-mac.vercel.app",
+).origin;
 export const VERSION = "1.3.0";
 export const TAG = `v${VERSION}`;
 export const REPO_URL = "https://github.com/shanezchang/osko";
@@ -22,7 +24,7 @@ export const CLI_SAMPLES = {
       cmd: "osko status",
       label: "status",
       output: `Apple M1 Max (MacBookPro18,2 · 10-core CPU 2E+8P · 32-core GPU · 64.00 GiB · macOS 26.2)
-oskod v1.3.0 (PID 1284, uptime 4d 1h, self CPU 0.2%, mem 9.4 MiB)
+oskod ${TAG} (PID 1284, uptime 4d 1h, self CPU 0.2%, mem 9.4 MiB)
 Database: ~/Library/Application Support/Osko/telemetry.sqlite (4.8 MiB)
 Tiers:    hot 300 / min 2880 / hour 168 / incidents 12
 ──────────────────────────────────────────────────────────────────────
@@ -72,7 +74,7 @@ Docker Desktop               3.73 GiB    3.85 GiB   +118.0 MiB       56%`,
       cmd: "osko status --lang zh",
       label: "status",
       output: `Apple M1 Max (MacBookPro18,2 · 10核 CPU 2E+8P · 32核 GPU · 64.00 GiB · macOS 26.2)
-oskod v1.3.0 (PID 1284, 运行 4d 1h, 自身 CPU 0.2%, 内存 9.4 MiB)
+oskod ${TAG} (PID 1284, 运行 4d 1h, 自身 CPU 0.2%, 内存 9.4 MiB)
 数据库: ~/Library/Application Support/Osko/telemetry.sqlite (4.8 MiB)
 分层:   hot 300 / min 2880 / hour 168 / incidents 12
 ──────────────────────────────────────────────────────────────────────
@@ -88,9 +90,9 @@ GPU:   38% (温度 59.4°C)  风扇: 左风扇 1680 RPM / 右风扇 1810 RPM
       label: "why",
       output: `=== 近 24 小时诊断结论 ===
 • 检测到 3 条异常事件：
-  [WARNING ] CPU Spike 86%            Sustained 240s · Xcode 412%, swift-frontend 218% (约 15m 前)
-  [WARNING ] Heavy Disk I/O 620 MB/s  Sustained 180s · Primary: Docker Desktop (约 1h 11m 前)
-  [WARNING ] High Wakeups 1840/s      Google Chrome frequently waking CPU (约 2h 32m 前)
+  [WARNING ] CPU 飙升 86%              持续 240s · Xcode 412%, swift-frontend 218% (约 15m 前)
+  [WARNING ] 高强度磁盘 I/O 620 MB/s   持续 180s · 主要来源: Docker Desktop (约 1h 11m 前)
+  [WARNING ] 高频唤醒 1840/s           Google Chrome 频繁唤醒 CPU (约 2h 32m 前)
 
 === 近 1 小时内存净增长明显 (>50 MiB) ===
   Xcode                    5.90 GiB -> 6.24 GiB (+384.0 MiB, 单调率 91%)
@@ -149,7 +151,7 @@ export const LOCALES = {
       requirements: "Apple Silicon (M1–M4) · macOS 26.0+ · MIT License · Free & Open Source",
       lightLabel: "Light",
       darkLabel: "Dark",
-      sampleBadge: "Captured from Osko v1.3.0 on macOS 26 (sanitized workstation sample)",
+      sampleBadge: `Captured from Osko ${TAG} on macOS 26 (sanitized workstation sample)`,
       tabs: [
         {
           id: "overview",
@@ -277,12 +279,12 @@ export const LOCALES = {
     install: {
       heading: "Install Osko",
       dmgTitle: `Prebuilt DMG (${TAG})`,
-      dmgBody: "Download the signed arm64 disk image, drag Osko.app into Applications, and enable the background daemon in Settings.",
+      dmgBody: "Download the Apple Silicon (arm64) disk image, drag Osko.app into Applications, and enable the background daemon in Settings.",
       dmgButton: `Download Osko-${TAG}-arm64.dmg`,
       zipLink: `ZIP archive (.zip)`,
       shaLink: "SHA256SUMS.txt",
       gatekeeperTitle: "Ad-hoc signed build note",
-      gatekeeperBody: "Releases are ad-hoc signed without an Apple Developer ID. If Gatekeeper blocks first launch, right-click Osko.app → Open, or clear the quarantine attribute:",
+      gatekeeperBody: "Osko.app is locally ad-hoc signed without an Apple Developer ID. If Gatekeeper blocks first launch on macOS 26, allow it in System Settings → Privacy & Security → Open Anyway, or clear the quarantine attribute:",
       sourceTitle: "Build & install from source",
       sourceBody: "Requires macOS 26+ on Apple Silicon, Xcode 26+ (Swift 6.2), and Rust stable. Compiles release binaries, installs /Applications/Osko.app, and registers the LaunchAgent:",
       uninstallNote: "Uninstall anytime with ./scripts/uninstall-daemon.sh (preserves SQLite history unless --purge-data is passed).",
@@ -327,7 +329,7 @@ export const LOCALES = {
       requirements: "仅支持 Apple Silicon (M1–M4) · macOS 26.0+ · MIT 开源协议 · 免费",
       lightLabel: "浅色",
       darkLabel: "深色",
-      sampleBadge: "截取自 macOS 26 实机运行的 Osko v1.3.0（脱敏工作站样例）",
+      sampleBadge: `截取自 macOS 26 实机运行的 Osko ${TAG}（脱敏工作站样例）`,
       tabs: [
         {
           id: "overview",
@@ -460,7 +462,7 @@ export const LOCALES = {
       zipLink: "压缩包 (.zip)",
       shaLink: "SHA256SUMS.txt",
       gatekeeperTitle: "关于本地自签名构建",
-      gatekeeperBody: "当前开源发行版未购买 Apple Developer 公证；若首次打开遇 macOS 拦截，可右键 Osko.app →「打开」，或在终端执行：",
+      gatekeeperBody: "当前开源发行版采用本地 ad-hoc 签名，未购买 Apple Developer 公证；若 macOS 26 首次拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：",
       sourceTitle: "从源码一键编译并安装",
       sourceBody: "需要 Apple Silicon 芯片的 macOS 26+、Xcode 26+（Swift 6.2）及 Rust stable，一条脚本完成 Release 编译、安装至 /Applications 与注册自启服务：",
       uninstallNote: "随时可执行 ./scripts/uninstall-daemon.sh 停止自启服务（默认保留历史数据库，加 --purge-data 一并清理）。",

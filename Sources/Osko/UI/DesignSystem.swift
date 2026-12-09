@@ -306,6 +306,7 @@ struct GlassSegmentedControl<Item: Hashable & Identifiable>: View {
                     .buttonStyle(.plain)
                     .glassEffect(active ? activeGlass : .identity, in: Capsule())
                     .glassEffectID(active ? "activeSegment" : "seg-\(String(describing: item.id))", in: glassNS)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(3)
@@ -521,18 +522,24 @@ public enum MetricFormat {
 
     private static let hmFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .autoupdatingCurrent
         df.dateFormat = "HH:mm"
         return df
     }()
 
     private static let hmsFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .autoupdatingCurrent
         df.dateFormat = "HH:mm:ss"
         return df
     }()
 
     private static let mdhmFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .autoupdatingCurrent
         df.dateFormat = "MM-dd HH:mm"
         return df
     }()
@@ -631,6 +638,7 @@ struct MiniSparkline: View, Equatable {
         lhs.values == rhs.values
             && lhs.minVal == rhs.minVal
             && lhs.maxVal == rhs.maxVal
+            && lhs.color == rhs.color
             && lhs.filled == rhs.filled
     }
 

@@ -6,13 +6,16 @@ pub fn data_dir() -> PathBuf {
     {
         return PathBuf::from(custom);
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
         return PathBuf::from(home)
             .join("Library")
             .join("Application Support")
             .join("Osko");
     }
-    PathBuf::from("/tmp/Osko")
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/Osko-{uid}"))
 }
 
 pub fn db_path() -> PathBuf {
@@ -21,4 +24,8 @@ pub fn db_path() -> PathBuf {
 
 pub fn socket_path() -> PathBuf {
     data_dir().join("oskod.sock")
+}
+
+pub fn lock_path() -> PathBuf {
+    data_dir().join("oskod.lock")
 }
