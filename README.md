@@ -194,7 +194,7 @@ Every subcommand supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=
 
 ```text
 Apple M1 Max (MacBookPro18,2 · 10-core CPU 2E+8P · 32-core GPU · 64.00 GiB · macOS 26.2)
-oskod v1.3.0 (PID 1284, uptime 4d 1h, self CPU 0.2%, mem 9.4 MiB)
+oskod v1.3.1 (PID 1284, uptime 4d 1h, self CPU 0.2%, mem 9.4 MiB)
 Database: ~/Library/Application Support/Osko/telemetry.sqlite (4.8 MiB) · hot 300 / min 2880 / hour 168 / incidents 12
 ──────────────────────────────────────────────────────────────────────
 CPU:     42.1% (User 33.1% · Sys 9.0%)  Load 4.82 / 5.14 / 4.38  Temp 66.8°C

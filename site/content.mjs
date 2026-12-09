@@ -1,7 +1,7 @@
 export const SITE_ORIGIN = new URL(
   process.env.SITE_URL || "https://osko-mac.vercel.app",
 ).origin;
-export const VERSION = "1.3.0";
+export const VERSION = "1.3.1";
 export const TAG = `v${VERSION}`;
 export const REPO_URL = "https://github.com/shanezchang/osko";
 export const RELEASE_PAGE = `${REPO_URL}/releases/tag/${TAG}`;
