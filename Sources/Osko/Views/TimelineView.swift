@@ -51,7 +51,10 @@ struct TimelineView: View {
                         Image(systemName: "selection.pin.in.out")
                             .font(.system(size: 11))
                             .foregroundStyle(LoadTheme.memoryApp(scheme))
-                        Text("已框选 \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))")
+                        Text(L(
+                            "Selected \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))",
+                            "已框选 \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))"
+                        ))
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                         Button {
                             store.setBrushedRange(nil)
@@ -61,13 +64,13 @@ struct TimelineView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("清除区间选区")
+                        .help(L("Clear selection", "清除区间选区"))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .nativeGlassCapsule(tint: LoadTheme.memoryApp(scheme), interactive: true)
                 } else {
-                    Text("拖动曲线可框选任意时段")
+                    Text(L("Drag across tracks to inspect a window", "拖动曲线可框选任意时段"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
@@ -84,9 +87,12 @@ struct TimelineView: View {
         let maxMem = max(UInt64(512 * 1_048_576), apps.map(\.memPeak).max() ?? 1)
         let titleText: String = {
             if let brush = store.brushedRange {
-                return "时段占用（\(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))）"
+                return L(
+                    "Window Attribution (\(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound)))",
+                    "时段占用（\(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))）"
+                )
             }
-            return "近 \(store.timelineRange.label) 占用排行"
+            return L("Top Consumers · Last \(store.timelineRange.label)", "近 \(store.timelineRange.label) 占用排行")
         }()
 
         return WorkbenchCard {
@@ -114,18 +120,21 @@ struct TimelineView: View {
                 }
 
                 if apps.isEmpty {
-                    Text("该时间段暂无历史应用归因数据，后台持续采集后会自动填充。")
+                    Text(L(
+                        "No historical attribution data for this range yet. Background sampling will populate it automatically.",
+                        "该时间段暂无历史应用归因数据，后台持续采集后会自动填充。"
+                    ))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 16)
                 } else {
                     // Column headers
                     HStack(spacing: 10) {
-                        Text("应用").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("CPU 均值 / 峰值").frame(width: 148, alignment: .trailing)
-                        Text("内存均值 / 峰值").frame(width: 148, alignment: .trailing)
-                        Text("唤醒/s").frame(width: 68, alignment: .trailing)
-                        Text("磁盘累计").frame(width: 78, alignment: .trailing)
+                        Text(L("App", "应用")).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(L("CPU Avg / Peak", "CPU 均值 / 峰值")).frame(width: 148, alignment: .trailing)
+                        Text(L("Mem Avg / Peak", "内存均值 / 峰值")).frame(width: 148, alignment: .trailing)
+                        Text(L("Wakeups/s", "唤醒/s")).frame(width: 68, alignment: .trailing)
+                        Text(L("Disk Total", "磁盘累计")).frame(width: 78, alignment: .trailing)
                     }
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
@@ -215,10 +224,13 @@ struct MultiTrackTimelineCard: View {
                         Image(systemName: "waveform.path.ecg")
                             .font(.system(size: 24))
                             .foregroundStyle(.tertiary)
-                        Text("正在累积该时间尺度的历史点位…")
+                        Text(L("Accumulating samples for this timescale…", "正在累积该时间尺度的历史点位…"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Text("后台每 5 秒写入高频样本，每分钟归档长期数据；几分钟内即可呈现完整多轨曲线。")
+                        Text(L(
+                            "oskod writes 5s hot samples and rolls up minute & hour tiers; synchronized tracks appear within a few minutes.",
+                            "后台每 5 秒写入高频样本，每分钟归档长期数据；几分钟内即可呈现完整多轨曲线。"
+                        ))
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                     }
@@ -282,12 +294,12 @@ private struct TimelineReadoutBar: View {
                     .frame(width: rangePreset == .d7 ? 96 : 68, alignment: .leading)
 
                 readoutChip("CPU", MetricFormat.percent(p.cpuTotal), LoadTheme.userCPU(scheme))
-                readoutChip("内存", MetricFormat.memory(p.memUsed), LoadTheme.memoryApp(scheme))
+                readoutChip(L("Mem", "内存"), MetricFormat.memory(p.memUsed), LoadTheme.memoryApp(scheme))
                 if p.swapUsed > 0 {
                     readoutChip("Swap", MetricFormat.memory(p.swapUsed), LoadTheme.critical(scheme))
                 }
                 if let w = p.powerWatts {
-                    readoutChip("功耗", String(format: "%.1f W", w), LoadTheme.systemCPU(scheme))
+                    readoutChip(L("Power", "功耗"), String(format: "%.1f W", w), LoadTheme.systemCPU(scheme))
                 }
                 if let ct = p.cpuTempC {
                     readoutChip("CPU", String(format: "%.0f°C", ct), LoadTheme.critical(scheme))
@@ -295,10 +307,10 @@ private struct TimelineReadoutBar: View {
                 if let g = p.gpuPct {
                     readoutChip("GPU", String(format: "%.0f%%", g), LoadTheme.gpuSlate(scheme))
                 }
-                readoutChip("磁盘", MetricFormat.rate(p.diskReadBps + p.diskWriteBps), LoadTheme.userCPU(scheme))
-                readoutChip("网络", MetricFormat.rate(p.netInBps + p.netOutBps), LoadTheme.memoryApp(scheme))
+                readoutChip(L("Disk", "磁盘"), MetricFormat.rate(p.diskReadBps + p.diskWriteBps), LoadTheme.userCPU(scheme))
+                readoutChip(L("Net", "网络"), MetricFormat.rate(p.netInBps + p.netOutBps), LoadTheme.memoryApp(scheme))
             } else {
-                Text("历史时间轴").font(.system(size: 12.5, weight: .semibold))
+                Text(L("Historical Timeline", "历史时间轴")).font(.system(size: 12.5, weight: .semibold))
             }
             Spacer()
         }
@@ -329,7 +341,7 @@ private struct TimelineTracksCanvasLayer: View {
 
         VStack(spacing: 10) {
             // Track 1: CPU User + System + Incident bands
-            trackBox(title: "CPU 负载", subtitle: "用户 / 系统 (%)", height: 96) {
+            trackBox(title: L("CPU Load", "CPU 负载"), subtitle: L("User / System (%)", "用户 / 系统 (%)"), height: 96) {
                 Canvas { ctx, size in
                     drawGrid(ctx: ctx, size: size, labels: ["100%", "50%", "0%"])
                     drawIncidentBands(ctx: ctx, size: size, firstTs: firstTs, lastTs: lastTs)
@@ -352,7 +364,11 @@ private struct TimelineTracksCanvasLayer: View {
             }
 
             // Track 2: Memory Used + Compressed + Swap
-            trackBox(title: "内存与 Swap", subtitle: String(format: "总量 %.0f GiB", physGiB), height: 82) {
+            trackBox(
+                title: L("Memory & Swap", "内存与 Swap"),
+                subtitle: L(String(format: "Total %.0f GiB", physGiB), String(format: "总量 %.0f GiB", physGiB)),
+                height: 82
+            ) {
                 Canvas { ctx, size in
                     drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fG", physGiB), String(format: "%.0fG", physGiB / 2), "0"])
                     drawSplineSeries(
@@ -386,7 +402,11 @@ private struct TimelineTracksCanvasLayer: View {
             }
 
             // Track 3: Power Watts & CPU Die Temp °C
-            trackBox(title: "功耗与温度", subtitle: String(format: "功耗上限 %.0f W · 温度 0–100°C", maxWatts), height: 74) {
+            trackBox(
+                title: L("Power & Thermal", "功耗与温度"),
+                subtitle: L(String(format: "Scale %.0f W · Die 0–100°C", maxWatts), String(format: "功耗上限 %.0f W · 温度 0–100°C", maxWatts)),
+                height: 74
+            ) {
                 Canvas { ctx, size in
                     drawGrid(ctx: ctx, size: size, labels: [String(format: "%.0fW", maxWatts), String(format: "%.0fW", maxWatts / 2), "0"])
                     drawSplineSeries(
@@ -411,7 +431,11 @@ private struct TimelineTracksCanvasLayer: View {
             }
 
             // Track 4: Disk & Network Throughput
-            trackBox(title: "磁盘与网络", subtitle: "磁盘 / 网络 · 峰值 \(MetricFormat.rate(maxIO))", height: 72) {
+            trackBox(
+                title: L("Disk & Network", "磁盘与网络"),
+                subtitle: L("Disk / Net · Peak \(MetricFormat.rate(maxIO))", "磁盘 / 网络 · 峰值 \(MetricFormat.rate(maxIO))"),
+                height: 72
+            ) {
                 Canvas { ctx, size in
                     drawGrid(ctx: ctx, size: size, labels: [MetricFormat.rate(maxIO), MetricFormat.rate(maxIO / 2), "0"])
                     drawSplineSeries(

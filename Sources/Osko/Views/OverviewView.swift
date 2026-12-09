@@ -69,12 +69,15 @@ struct OverviewView: View {
                         Text(hw?.chipName ?? "Apple Silicon")
                             .font(.system(size: 12.5, weight: .bold))
                         if let hw {
-                            Text("\(hw.cpuCoresTotal)核(\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)")
+                            Text(L(
+                                "\(hw.cpuCoresTotal)-core (\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)",
+                                "\(hw.cpuCoresTotal)核(\(hw.cpuCoresEfficiency)E+\(hw.cpuCoresPerformance)P)"
+                            ))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.secondary)
                             if hw.gpuCores > 0 {
                                 Text("·").foregroundStyle(.tertiary)
-                                Text("\(hw.gpuCores)核 GPU")
+                                Text(L("\(hw.gpuCores)-core GPU", "\(hw.gpuCores)核 GPU"))
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
@@ -123,7 +126,7 @@ struct OverviewView: View {
                 if let fans = host?.fans, !fans.isEmpty {
                     let fanText = fans.map { "\(Int($0.rpm.rounded()))" }.joined(separator: "/")
                     GlassMetricLens(
-                        label: "风扇",
+                        label: L("Fans", "风扇"),
                         value: "\(fanText) RPM",
                         icon: "fanblades.fill"
                     ) {
@@ -175,7 +178,7 @@ struct OverviewView: View {
                             } else {
                                 Image(systemName: "play.fill").font(.system(size: 10))
                             }
-                            Text(store.daemonLaunching ? "启动中…" : "启动后台采集")
+                            Text(store.daemonLaunching ? L("Starting…", "启动中…") : L("Start Collector", "启动后台采集"))
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
@@ -189,7 +192,7 @@ struct OverviewView: View {
                     Button {
                         store.jumpToIncident(inc)
                     } label: {
-                        Text("查看时段")
+                        Text(L("Inspect", "查看时段"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 11)
@@ -202,7 +205,7 @@ struct OverviewView: View {
                     Button {
                         store.selectSection(.timeline)
                     } label: {
-                        Text("时间轴")
+                        Text(L("Timeline", "时间轴"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 11)
@@ -242,7 +245,10 @@ struct OverviewView: View {
                         .contentTransition(.numericText())
                         .foregroundStyle(.primary)
                     if let h = host {
-                        Text("用户 \(MetricFormat.percent(h.cpuUser, decimals: 0)) · 系统 \(MetricFormat.percent(h.cpuSystem, decimals: 0))")
+                        Text(L(
+                            "User \(MetricFormat.percent(h.cpuUser, decimals: 0)) · Sys \(MetricFormat.percent(h.cpuSystem, decimals: 0))",
+                            "用户 \(MetricFormat.percent(h.cpuUser, decimals: 0)) · 系统 \(MetricFormat.percent(h.cpuSystem, decimals: 0))"
+                        ))
                             .font(.system(size: 11.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -268,7 +274,10 @@ struct OverviewView: View {
                                 }
                             }
                             if let h = host, h.coresEfficiency > 0, h.coresPerformance > 0 {
-                                Text("E簇 \(Int(h.efficiencyClusterAvg.rounded()))% · P簇 \(Int(h.performanceClusterAvg.rounded()))%（\(h.coresEfficiency)E+\(h.coresPerformance)P）")
+                                Text(L(
+                                    "E-Cluster \(Int(h.efficiencyClusterAvg.rounded()))% · P-Cluster \(Int(h.performanceClusterAvg.rounded()))% (\(h.coresEfficiency)E+\(h.coresPerformance)P)",
+                                    "E簇 \(Int(h.efficiencyClusterAvg.rounded()))% · P簇 \(Int(h.performanceClusterAvg.rounded()))%（\(h.coresEfficiency)E+\(h.coresPerformance)P）"
+                                ))
                                     .font(.system(size: 10))
                                     .foregroundStyle(.tertiary)
                             }
@@ -296,12 +305,12 @@ struct OverviewView: View {
         return LiquidGlassPanel(tint: LoadTheme.memoryApp(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("内存", systemImage: "memorychip")
+                    Label(L("Memory", "内存"), systemImage: "memorychip")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
                     if let h = host, h.memPressure >= 2 {
-                        Text("压力\(h.pressureLabel)")
+                        Text(L("Pressure \(h.pressureLabel)", "压力\(h.pressureLabel)"))
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(h.memPressure >= 4 ? LoadTheme.critical(scheme) : LoadTheme.systemCPU(scheme))
                     } else if let h = host, h.swapUsed > 128 * 1_048_576 {
@@ -336,8 +345,8 @@ struct OverviewView: View {
                             MemoryCompositionBar(host: h, height: 8)
                             HStack(spacing: 8) {
                                 legendDot("App \(MetricFormat.compactMemory(h.memApp))", LoadTheme.memoryApp(scheme))
-                                legendDot("联动 \(MetricFormat.compactMemory(h.memWired))", LoadTheme.systemCPU(scheme))
-                                legendDot("压缩 \(MetricFormat.compactMemory(h.memCompressed))", LoadTheme.memoryCompressed(scheme))
+                                legendDot(L("Wired \(MetricFormat.compactMemory(h.memWired))", "联动 \(MetricFormat.compactMemory(h.memWired))"), LoadTheme.systemCPU(scheme))
+                                legendDot(L("Comp \(MetricFormat.compactMemory(h.memCompressed))", "压缩 \(MetricFormat.compactMemory(h.memCompressed))"), LoadTheme.memoryCompressed(scheme))
                             }
                         } else {
                             RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)).frame(height: 8)
@@ -364,13 +373,18 @@ struct OverviewView: View {
         return LiquidGlassPanel(tint: LoadTheme.systemCPU(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("功耗与电池", systemImage: "bolt.fill")
+                    Label(L("Power & Battery", "功耗与电池"), systemImage: "bolt.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
                     if let batt = host?.batteryPct {
-                        let state = (host?.charging == true) ? "充电" : ((host?.externalPower == true) ? "电源" : "电池")
-                        Text(String(format: "电池 %.0f%% · %@", batt, state))
+                        let state = (host?.charging == true)
+                            ? L("Charging", "充电")
+                            : ((host?.externalPower == true) ? L("AC", "电源") : L("Battery", "电池"))
+                        Text(L(
+                            String(format: "Battery %.0f%% · %@", batt, state),
+                            String(format: "电池 %.0f%% · %@", batt, state)
+                        ))
                             .font(.system(size: 11))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -384,19 +398,25 @@ struct OverviewView: View {
                         .contentTransition(.numericText())
                     if let health = host?.batteryHealthPct {
                         if let temp = host?.batteryTempC {
-                            Text(String(format: "电池 %.1f°C · 健康 %.0f%%", temp, health))
+                            Text(L(
+                                String(format: "Batt %.1f°C · Health %.0f%%", temp, health),
+                                String(format: "电池 %.1f°C · 健康 %.0f%%", temp, health)
+                            ))
                                 .font(.system(size: 11.5))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text(String(format: "电池健康 %.0f%% · %d 次循环", health, host?.batteryCycles ?? 0))
+                            Text(L(
+                                String(format: "Health %.0f%% · %d cycles", health, host?.batteryCycles ?? 0),
+                                String(format: "电池健康 %.0f%% · %d 次循环", health, host?.batteryCycles ?? 0)
+                            ))
                                 .font(.system(size: 11.5))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
                     }
                     if let aw = store.liveSnapshot?.hardware.adapterWatts {
-                        Text("\(aw)W 电源")
+                        Text(L("\(aw)W AC", "\(aw)W 电源"))
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
@@ -408,7 +428,7 @@ struct OverviewView: View {
 
                 HStack(alignment: .bottom, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("当前最高唤醒")
+                        Text(L("Top Wakeups", "当前最高唤醒"))
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                         if let wk = topWk {
@@ -418,7 +438,7 @@ struct OverviewView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                         } else {
-                            Text("后台休眠良好")
+                            Text(L("Idle sleep healthy", "后台休眠良好"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -442,11 +462,11 @@ struct OverviewView: View {
         return LiquidGlassPanel(tint: LoadTheme.gpuSlate(scheme), interactive: true) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("GPU · 磁盘 · 网络", systemImage: "dial.medium")
+                    Label(L("GPU · Storage · Net", "GPU · 磁盘 · 网络"), systemImage: "dial.medium")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("详情 ›") {
+                    Button(L("Details ›", "详情 ›")) {
                         store.selectSection(.storageNet)
                     }
                     .buttonStyle(.link)
@@ -459,12 +479,12 @@ struct OverviewView: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                     if let gcores = hw?.gpuCores, gcores > 0 {
-                        Text("\(gcores)核")
+                        Text(L("\(gcores)-core", "\(gcores)核"))
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     if let vram = host?.gpuMem {
-                        Text("· 显存 \(MetricFormat.memory(vram))")
+                        Text(L("· VRAM \(MetricFormat.memory(vram))", "· 显存 \(MetricFormat.memory(vram))"))
                             .font(.system(size: 11.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -474,16 +494,25 @@ struct OverviewView: View {
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("SSD 剩余 \(MetricFormat.storageDecimal(host?.diskAvailBytes)) · \(host?.ssdTempC.map { String(format: "%.0f°C", $0) } ?? "—")")
+                        Text(L(
+                            "SSD \(MetricFormat.storageDecimal(host?.diskAvailBytes)) free · \(host?.ssdTempC.map { String(format: "%.0f°C", $0) } ?? "—")",
+                            "SSD 剩余 \(MetricFormat.storageDecimal(host?.diskAvailBytes)) · \(host?.ssdTempC.map { String(format: "%.0f°C", $0) } ?? "—")"
+                        ))
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
-                        Text("读 \(MetricFormat.rate(host?.diskReadBps ?? 0)) · 写 \(MetricFormat.rate(host?.diskWriteBps ?? 0))")
+                        Text(L(
+                            "R \(MetricFormat.rate(host?.diskReadBps ?? 0)) · W \(MetricFormat.rate(host?.diskWriteBps ?? 0))",
+                            "读 \(MetricFormat.rate(host?.diskReadBps ?? 0)) · 写 \(MetricFormat.rate(host?.diskWriteBps ?? 0))"
+                        ))
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                             .lineLimit(1)
                     }
                     Divider().frame(height: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(host?.netType ?? "网络") \(host?.netInterface ?? "") · 累计 ↓\(MetricFormat.compactMemory(host?.netInTotalBytes))")
+                        Text(L(
+                            "\(host?.localizedNetType ?? L("Network", "网络")) \(host?.netInterface ?? "") · Total ↓\(MetricFormat.compactMemory(host?.netInTotalBytes))",
+                            "\(host?.localizedNetType ?? "网络") \(host?.netInterface ?? "") · 累计 ↓\(MetricFormat.compactMemory(host?.netInTotalBytes))"
+                        ))
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
                         Text("↓ \(MetricFormat.rate(host?.netInBps ?? 0)) · ↑ \(MetricFormat.rate(host?.netOutBps ?? 0))")
@@ -502,10 +531,10 @@ struct OverviewView: View {
         WorkbenchCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("近期异常", systemImage: "exclamationmark.bubble")
+                    Label(L("Recent Incidents", "近期异常"), systemImage: "exclamationmark.bubble")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    Text(store.recentIncidents24h.isEmpty ? "近 24 小时" : "点击可查看对应时段")
+                    Text(store.recentIncidents24h.isEmpty ? L("Last 24h", "近 24 小时") : L("Click to inspect window", "点击可查看对应时段"))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
@@ -516,10 +545,13 @@ struct OverviewView: View {
                             .font(.system(size: 16))
                             .foregroundStyle(.tertiary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("近 24 小时未检测到持续异常")
+                            Text(L("No sustained anomalies in the last 24h", "近 24 小时未检测到持续异常"))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Text("后台持续记录 CPU 高负载、内存压力、Swap 增长、磁盘高负载与高频唤醒")
+                            Text(L(
+                                "Continuously monitors CPU spikes, memory pressure, swap surges, heavy disk I/O, and high wakeups",
+                                "后台持续记录 CPU 高负载、内存压力、Swap 增长、磁盘高负载与高频唤醒"
+                            ))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
@@ -541,10 +573,10 @@ struct OverviewView: View {
                                                 .fill((inc.isCritical ? LoadTheme.critical(scheme) : LoadTheme.systemCPU(scheme)).opacity(0.14))
                                         )
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(inc.title)
+                                        Text(inc.localizedTitle)
                                             .font(.system(size: 12.5, weight: .semibold))
                                             .foregroundStyle(.primary)
-                                        Text(inc.summary)
+                                        Text(inc.localizedSummary)
                                             .font(.system(size: 11))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -554,7 +586,7 @@ struct OverviewView: View {
                                         Text(MetricFormat.clockHM(inc.startTs))
                                             .font(.system(size: 11, design: .monospaced))
                                             .foregroundStyle(.secondary)
-                                        Text("\(MetricFormat.relativeAgo(fromUnix: inc.endTs))前")
+                                        Text(MetricFormat.relativeAgo(fromUnix: inc.endTs))
                                             .font(.system(size: 10))
                                             .foregroundStyle(.tertiary)
                                     }
@@ -583,13 +615,13 @@ struct OverviewView: View {
         return WorkbenchCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("主要进程", systemImage: "list.bullet.rectangle")
+                    Label(L("Top Processes", "主要进程"), systemImage: "list.bullet.rectangle")
                         .font(.system(size: 12.5, weight: .semibold))
-                    Text("30s 均值")
+                    Text(L("30s avg", "30s 均值"))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                     Spacer()
-                    Button("全部 ›") {
+                    Button(L("All ›", "全部 ›")) {
                         store.selectSection(.processes)
                     }
                     .buttonStyle(.link)
@@ -597,7 +629,7 @@ struct OverviewView: View {
                 }
 
                 if top6.isEmpty {
-                    Text("等待后台采集数据…")
+                    Text(L("Waiting for telemetry samples…", "等待后台采集数据…"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 12)
@@ -654,13 +686,13 @@ struct OverviewView: View {
         return WorkbenchCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("内存增长", systemImage: "arrow.up.right.circle")
+                    Label(L("Memory Growth", "内存增长"), systemImage: "arrow.up.right.circle")
                         .font(.system(size: 12.5, weight: .semibold))
-                    Text("近 1 小时")
+                    Text(L("Last 1h", "近 1 小时"))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                     Spacer()
-                    Button("详情 ›") {
+                    Button(L("Details ›", "详情 ›")) {
                         store.selectSection(.memory)
                     }
                     .buttonStyle(.link)
@@ -669,10 +701,13 @@ struct OverviewView: View {
 
                 if growers.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("暂无明显内存持续增长")
+                        Text(L("No sustained memory growth detected", "暂无明显内存持续增长"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Text("后台采集满数分钟后，会自动追踪各应用 1h / 6h / 24h 的内存净增量与单调趋势，便于提前发现 Electron 与浏览器泄漏。")
+                        Text(L(
+                            "After a few minutes of background sampling, Osko tracks 1h / 6h / 24h net memory delta and monotonic growth to surface Electron & browser leaks early.",
+                            "后台采集满数分钟后，会自动追踪各应用 1h / 6h / 24h 的内存净增量与单调趋势，便于提前发现 Electron 与浏览器泄漏。"
+                        ))
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -723,10 +758,10 @@ struct OverviewView: View {
         return WorkbenchCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("监听端口", systemImage: "network")
+                    Label(L("Listening Ports", "监听端口"), systemImage: "network")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    Button("全部 ›") {
+                    Button(L("All ›", "全部 ›")) {
                         store.selectSection(.energyDev)
                     }
                     .buttonStyle(.link)
@@ -734,7 +769,7 @@ struct OverviewView: View {
                 }
 
                 if listening.isEmpty {
-                    Text("当前无本地监听的开发服务端口。")
+                    Text(L("No local listening dev ports active.", "当前无本地监听的开发服务端口。"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 4)

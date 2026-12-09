@@ -22,6 +22,25 @@ struct WorkbenchShellView: View {
                     ToolbarSpacer(.fixed)
 
                     ToolbarItem(placement: .automatic) {
+                        Menu {
+                            ForEach(AppLanguage.allCases) { lang in
+                                Button {
+                                    AppLocale.shared.language = lang
+                                } label: {
+                                    if AppLocale.shared.language == lang {
+                                        Label(lang.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(lang.displayName)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "globe")
+                        }
+                        .help(L("Switch language (English / 简体中文)", "切换界面语言（English / 简体中文）"))
+                    }
+
+                    ToolbarItem(placement: .automatic) {
                         Button {
                             Task {
                                 await store.refreshLive()
@@ -30,7 +49,7 @@ struct WorkbenchShellView: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
-                        .help("立即刷新数据")
+                        .help(L("Refresh telemetry now", "立即刷新数据"))
                     }
                 }
         }
@@ -86,7 +105,7 @@ private struct ToolbarTelemetryButton: View {
                             .foregroundStyle(ct >= 80 ? LoadTheme.systemCPU(scheme) : .secondary)
                     }
                     Text("·").foregroundStyle(.tertiary)
-                    Text("内存 \(MetricFormat.compactMemory(host.memUsed))")
+                    Text(L("Mem \(MetricFormat.compactMemory(host.memUsed))", "内存 \(MetricFormat.compactMemory(host.memUsed))"))
                     if let w = host.powerWatts {
                         Text("·").foregroundStyle(.tertiary)
                         Text(String(format: "%.1fW", w))
@@ -100,7 +119,7 @@ private struct ToolbarTelemetryButton: View {
             }
         }
         .buttonStyle(.plain)
-        .help("查看芯片与温度详情")
+        .help(L("Inspect Apple Silicon & thermals", "查看芯片与温度详情"))
     }
 }
 
@@ -112,12 +131,12 @@ private struct SidebarNavList: View {
             get: { store.selectedSection },
             set: { if let sec = $0 { store.selectSection(sec) } }
         )) {
-            Section("监控") {
+            Section(L("Monitor", "监控")) {
                 sidebarRow(.overview, badge: store.recentIncidents24h.isEmpty ? nil : "\(store.recentIncidents24h.count)")
                 sidebarRow(.timeline, badge: nil)
             }
 
-            Section("硬件") {
+            Section(L("Hardware", "硬件")) {
                 sidebarRow(.silicon, badge: store.liveSnapshot?.host.cpuTempC.map { String(format: "%.0f°", $0) })
                 sidebarRow(.memory, badge: nil)
                 sidebarRow(.storageNet, badge: nil)
@@ -130,7 +149,7 @@ private struct SidebarNavList: View {
                 )
             }
 
-            Section("系统") {
+            Section(L("System", "系统")) {
                 sidebarRow(.processes, badge: nil)
                 sidebarRow(.daemon, badge: nil)
             }
@@ -168,7 +187,7 @@ private struct SidebarDaemonPill: View {
                     .fill(store.daemonConnected ? LoadTheme.userCPU(scheme) : LoadTheme.systemCPU(scheme))
                     .frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(store.daemonConnected ? "后台运行中" : "后台未启动")
+                    Text(store.daemonConnected ? L("Daemon Running", "后台运行中") : L("Daemon Stopped", "后台未启动"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.primary)
                     if let d = store.liveSnapshot?.daemon {
@@ -176,7 +195,7 @@ private struct SidebarDaemonPill: View {
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("点击配置后台服务")
+                        Text(L("Configure background daemon", "点击配置后台服务"))
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }

@@ -87,7 +87,7 @@ mod tests {
             disk_read_bps: 0.0,
             disk_write_bps: 0.0,
             process_count: 4,
-            primary_attribution: "应用包内".into(),
+            primary_attribution: "bundle".into(),
             can_terminate: true,
             listening_ports: vec![],
             processes: vec![],

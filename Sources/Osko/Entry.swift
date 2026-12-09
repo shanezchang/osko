@@ -159,12 +159,12 @@ struct OskoEntry {
             endTs: now - 17 * 60,
             kind: "cpu_spike",
             severity: "warning",
-            title: "CPU 高负载 84%",
-            summary: "持续 360s · cargo 412%、swift-frontend 48%",
+            title: "CPU Spike 84%",
+            summary: "Sustained 360s · cargo 412%, swift-frontend 48%",
             peakValue: 84.0,
             primaryAppKey: "proc:cargo",
             primaryAppName: "cargo",
-            detailsJson: "{}"
+            detailsJson: #"{"top":[["cargo",412.0],["swift-frontend",48.0]]}"#
         )
         store.recentIncidents24h = [inc]
         store.timelineIncidents = [inc]

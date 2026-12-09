@@ -91,13 +91,13 @@ struct SiliconView: View {
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.userCPU(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("核心负载", systemImage: "square.grid.3x3.topleft.filled")
+                    Label(L("Per-Core Load", "核心负载"), systemImage: "square.grid.3x3.topleft.filled")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer()
                     if let h = host {
                         HStack(spacing: 12) {
-                            legendChip("用户态 \(MetricFormat.percent(h.cpuUser))", LoadTheme.userCPU(scheme))
-                            legendChip("系统内核 \(MetricFormat.percent(h.cpuSystem))", LoadTheme.systemCPU(scheme))
+                            legendChip(L("User \(MetricFormat.percent(h.cpuUser))", "用户态 \(MetricFormat.percent(h.cpuUser))"), LoadTheme.userCPU(scheme))
+                            legendChip(L("System \(MetricFormat.percent(h.cpuSystem))", "系统内核 \(MetricFormat.percent(h.cpuSystem))"), LoadTheme.systemCPU(scheme))
                             Text(String(format: "Load %.2f / %.2f / %.2f", h.load1m, h.load5m, h.load15m))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.secondary)
@@ -106,7 +106,7 @@ struct SiliconView: View {
                 }
 
                 if cores.isEmpty {
-                    Text("等待每核采样数据…")
+                    Text(L("Waiting for per-core samples…", "等待每核采样数据…"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, minHeight: 110)
@@ -114,8 +114,11 @@ struct SiliconView: View {
                     HStack(alignment: .top, spacing: 16) {
                         if !eCores.isEmpty {
                             clusterBox(
-                                title: "能效核",
-                                subtitle: "均值 \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))",
+                                title: L("Efficiency", "能效核"),
+                                subtitle: L(
+                                    "Avg \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))",
+                                    "均值 \(MetricFormat.percent(host?.efficiencyClusterAvg, decimals: 0))"
+                                ),
                                 cores: eCores,
                                 labelPrefix: "E",
                                 primaryColor: LoadTheme.efficiencyCore(scheme)
@@ -125,8 +128,11 @@ struct SiliconView: View {
 
                         if !pCores.isEmpty {
                             clusterBox(
-                                title: "性能核",
-                                subtitle: "\(pCores.count) 核 · 均值 \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))",
+                                title: L("Performance", "性能核"),
+                                subtitle: L(
+                                    "\(pCores.count) cores · Avg \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))",
+                                    "\(pCores.count) 核 · 均值 \(MetricFormat.percent(host?.performanceClusterAvg, decimals: 0))"
+                                ),
                                 cores: pCores,
                                 labelPrefix: "P",
                                 primaryColor: LoadTheme.userCPU(scheme)
@@ -213,7 +219,9 @@ struct SiliconView: View {
         let hw = store.liveSnapshot?.hardware
         let host = store.liveSnapshot?.host
         let gpuSeries = store.ioTimeline.compactMap(\.gpuPct)
-        let gpuTitle = (hw?.gpuCores ?? 0) > 0 ? "GPU · \(hw!.gpuCores) 核" : "GPU"
+        let gpuTitle = (hw?.gpuCores ?? 0) > 0
+            ? L("GPU · \(hw!.gpuCores)-core", "GPU · \(hw!.gpuCores) 核")
+            : "GPU"
 
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.memoryApp(scheme)) {
             VStack(alignment: .leading, spacing: 12) {
@@ -234,10 +242,10 @@ struct SiliconView: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("活跃显存 \(MetricFormat.memory(host?.gpuMem))")
+                        Text(L("In-use VRAM \(MetricFormat.memory(host?.gpuMem))", "活跃显存 \(MetricFormat.memory(host?.gpuMem))"))
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         if let alloc = host?.gpuAllocMem {
-                            Text("已分配系统显存 \(MetricFormat.memory(alloc))")
+                            Text(L("Allocated \(MetricFormat.memory(alloc))", "已分配系统显存 \(MetricFormat.memory(alloc))"))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
@@ -247,13 +255,13 @@ struct SiliconView: View {
 
                 // 3-Pipeline Breakdown
                 VStack(spacing: 8) {
-                    pipelineBar("整体占用", pct: host?.gpuPct ?? 0, color: LoadTheme.memoryApp(scheme))
-                    pipelineBar("渲染", pct: host?.gpuRendererPct ?? 0, color: LoadTheme.userCPU(scheme))
-                    pipelineBar("几何分块", pct: host?.gpuTilerPct ?? 0, color: LoadTheme.memoryCompressed(scheme))
+                    pipelineBar(L("Device Utilization", "整体占用"), pct: host?.gpuPct ?? 0, color: LoadTheme.memoryApp(scheme))
+                    pipelineBar(L("Renderer", "渲染"), pct: host?.gpuRendererPct ?? 0, color: LoadTheme.userCPU(scheme))
+                    pipelineBar(L("Tiler", "几何分块"), pct: host?.gpuTilerPct ?? 0, color: LoadTheme.memoryCompressed(scheme))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("近 \(store.ioWindow.label) GPU 利用率趋势")
+                    Text(L("GPU Utilization · Last \(store.ioWindow.label)", "近 \(store.ioWindow.label) GPU 利用率趋势"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                     MiniSparkline(values: gpuSeries, minVal: 0, maxVal: 100, color: LoadTheme.memoryApp(scheme))
@@ -294,11 +302,11 @@ struct SiliconView: View {
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.systemCPU(scheme)) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("温度与风扇", systemImage: "thermometer.medium")
+                    Label(L("Thermals & Fans", "温度与风扇"), systemImage: "thermometer.medium")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     if let h = host {
-                        Text("温控：\(h.thermalLabel)")
+                        Text(L("State: \(h.thermalLabel)", "温控：\(h.thermalLabel)"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(h.thermalLevel >= 2 ? LoadTheme.critical(scheme) : .secondary)
                     }
@@ -309,11 +317,11 @@ struct SiliconView: View {
                     thermalTile(
                         "CPU",
                         temp: host?.cpuTempC,
-                        sub: host?.cpuTempPeakC.map { String(format: "峰值 %.1f°C", $0) }
+                        sub: host?.cpuTempPeakC.map { L(String(format: "Peak %.1f°C", $0), String(format: "峰值 %.1f°C", $0)) }
                     )
                     thermalTile("GPU", temp: host?.gpuTempC, sub: nil)
                     thermalTile("SSD", temp: host?.ssdTempC, sub: nil)
-                    thermalTile("电池", temp: host?.batteryTempC, sub: nil)
+                    thermalTile(L("Battery", "电池"), temp: host?.batteryTempC, sub: nil)
                 }
 
                 // Dual Fan RPM bars
@@ -322,7 +330,7 @@ struct SiliconView: View {
                         ForEach(fans) { fan in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Label(fan.name, systemImage: "fanblades.fill")
+                                    Label(fan.localizedName, systemImage: "fanblades.fill")
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(.secondary)
                                     Spacer()
@@ -349,12 +357,12 @@ struct SiliconView: View {
                 // CPU Temp history curve
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("近 \(store.ioWindow.label) CPU Die 温度走势")
+                        Text(L("CPU Die Temp · Last \(store.ioWindow.label)", "近 \(store.ioWindow.label) CPU Die 温度走势"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
                         Spacer()
                         if let pk = store.ioWindowTotals.peakCpuTempC {
-                            Text(String(format: "区间峰值 %.1f°C", pk))
+                            Text(L(String(format: "Window Peak %.1f°C", pk), String(format: "区间峰值 %.1f°C", pk)))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }

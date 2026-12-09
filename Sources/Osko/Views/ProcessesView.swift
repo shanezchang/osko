@@ -35,7 +35,7 @@ struct ProcessesView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                        TextField("搜索应用、进程名、PID 或端口…", text: $store.searchText)
+                        TextField(L("Search app, process, PID, or port…", "搜索应用、进程名、PID 或端口…"), text: $store.searchText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                         if !store.searchText.isEmpty {
@@ -68,9 +68,9 @@ struct ProcessesView: View {
                                 store.processSort = key
                             } label: {
                                 if store.processSort == key {
-                                    Label("按 \(key.label)", systemImage: "checkmark")
+                                    Label(L("Sort: \(key.label)", "按 \(key.label)"), systemImage: "checkmark")
                                 } else {
-                                    Text("按 \(key.label)")
+                                    Text(L("Sort: \(key.label)", "按 \(key.label)"))
                                 }
                             }
                         }
@@ -78,7 +78,7 @@ struct ProcessesView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 10.5, weight: .semibold))
-                            Text("按 \(store.processSort.label)")
+                            Text(L("By \(store.processSort.label)", "按 \(store.processSort.label)"))
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .padding(.horizontal, 11)
@@ -94,11 +94,11 @@ struct ProcessesView: View {
 
             // Column Header
             HStack(spacing: 10) {
-                Text("应用").frame(maxWidth: .infinity, alignment: .leading)
+                Text(L("App", "应用")).frame(maxWidth: .infinity, alignment: .leading)
                 Text("CPU 30s").frame(width: 118, alignment: .trailing)
-                Text("内存").frame(width: 122, alignment: .trailing)
-                Text("唤醒/s").frame(width: 64, alignment: .trailing)
-                Text("磁盘").frame(width: 72, alignment: .trailing)
+                Text(L("Memory", "内存")).frame(width: 122, alignment: .trailing)
+                Text(L("Wakeups/s", "唤醒/s")).frame(width: 64, alignment: .trailing)
+                Text(L("Disk", "磁盘")).frame(width: 72, alignment: .trailing)
             }
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.tertiary)
@@ -131,7 +131,9 @@ struct ProcessesView: View {
                             Button {
                                 store.showAllProcesses.toggle()
                             } label: {
-                                Text(store.showAllProcesses ? "仅显示前 20 项" : "显示全部 \(totalCount) 项")
+                                Text(store.showAllProcesses
+                                    ? L("Show Top 20 Only", "仅显示前 20 项")
+                                    : L("Show All \(totalCount) Items", "显示全部 \(totalCount) 项"))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 14)
@@ -280,7 +282,10 @@ struct ProcessInspectorPanel: View {
                         Text(group.name)
                             .font(.system(size: 14, weight: .semibold))
                             .lineLimit(1)
-                        Text("\(group.categoryLabel) · \(group.processCount) 个进程 · \(group.attributionLabel)")
+                        Text(L(
+                            "\(group.categoryLabel) · \(group.processCount) proc · \(group.attributionLabel)",
+                            "\(group.categoryLabel) · \(group.processCount) 个进程 · \(group.attributionLabel)"
+                        ))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -301,13 +306,13 @@ struct ProcessInspectorPanel: View {
                 GlassEffectContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         if group.canTerminate {
-                            Button("安全退出") {
+                            Button(L("Quit", "安全退出")) {
                                 store.terminateGroup(group, force: false)
                             }
                             .buttonStyle(.glass)
                             .controlSize(.small)
 
-                            Button("强制结束", role: .destructive) {
+                            Button(L("Force Quit", "强制结束"), role: .destructive) {
                                 confirmForceKillGroup = true
                             }
                             .buttonStyle(.glass)
@@ -322,19 +327,19 @@ struct ProcessInspectorPanel: View {
                             }
                             .buttonStyle(.glass)
                             .controlSize(.small)
-                            .help("在 Finder 中显示")
+                            .help(L("Reveal in Finder", "在 Finder 中显示"))
                         }
 
                         Button {
                             let text = ProcessActions.diagnosticReport(for: group, cmdlines: store.inspectedCmdlines)
                             ProcessActions.copyToPasteboard(text)
-                            store.showToast("已复制「\(group.name)」摘要", isError: false)
+                            store.showToast(L("Copied summary for \"\(group.name)\"", "已复制「\(group.name)」摘要"), isError: false)
                         } label: {
                             Image(systemName: "doc.on.doc")
                         }
                         .buttonStyle(.glass)
                         .controlSize(.small)
-                        .help("复制进程摘要")
+                        .help(L("Copy process summary", "复制进程摘要"))
 
                         Spacer(minLength: 0)
                     }
@@ -350,17 +355,17 @@ struct ProcessInspectorPanel: View {
                     VStack(spacing: 8) {
                         HStack(spacing: 8) {
                             inspectorStat("CPU 30s", MetricFormat.percent(group.cpu30s), LoadTheme.userCPU(scheme))
-                            inspectorStat("内存", MetricFormat.memory(group.memBytes, approximate: group.hasRss && group.footprintBytes == nil), LoadTheme.memoryApp(scheme))
+                            inspectorStat(L("Memory", "内存"), MetricFormat.memory(group.memBytes, approximate: group.hasRss && group.footprintBytes == nil), LoadTheme.memoryApp(scheme))
                         }
                         HStack(spacing: 8) {
-                            inspectorStat("后台唤醒", String(format: "%.0f /s", group.wakeupsPerSec), LoadTheme.systemCPU(scheme))
-                            inspectorStat("磁盘 I/O", MetricFormat.rate(group.diskTotalBps), .secondary)
+                            inspectorStat(L("Wakeups", "后台唤醒"), String(format: "%.0f /s", group.wakeupsPerSec), LoadTheme.systemCPU(scheme))
+                            inspectorStat(L("Disk I/O", "磁盘 I/O"), MetricFormat.rate(group.diskTotalBps), .secondary)
                         }
                     }
 
                     if !group.listeningPorts.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("监听端口")
+                            Text(L("Listening Ports", "监听端口"))
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Text(group.listeningPorts.map { ":\($0)" }.joined(separator: "  "))
@@ -371,7 +376,7 @@ struct ProcessInspectorPanel: View {
 
                     if let bp = group.bundlePath {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("应用路径")
+                            Text(L("Bundle Path", "应用路径"))
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Text(bp)
@@ -385,13 +390,13 @@ struct ProcessInspectorPanel: View {
 
                     // Sub-processes
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("子进程 · \(group.processes.count)")
+                        Text(L("Sub-processes · \(group.processes.count)", "子进程 · \(group.processes.count)"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
 
                         ForEach(group.processes.prefix(32)) { proc in
                             let cmd = store.inspectedCmdlines[proc.pid]
-                            let hint = ProcessRoleHint.extract(name: proc.name, commandLine: cmd)
+                            let hint = ProcessRoleHint.extract(name: proc.name, commandLine: cmd, language: AppLocale.shared.language)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(proc.name)
@@ -421,7 +426,7 @@ struct ProcessInspectorPanel: View {
                                     }
                                     Spacer()
                                     if ProcessActions.canTerminate(pid: proc.pid, uid: proc.uid) {
-                                        Button("停止") {
+                                        Button(L("Stop", "停止")) {
                                             pendingKillProcess = proc
                                         }
                                         .buttonStyle(.link)
@@ -441,19 +446,25 @@ struct ProcessInspectorPanel: View {
             }
         }
         .confirmationDialog(
-            "确定要强制结束「\(group.name)」的全部用户进程吗？",
+            L(
+                "Force quit all user processes for \"\(group.name)\"?",
+                "确定要强制结束「\(group.name)」的全部用户进程吗？"
+            ),
             isPresented: $confirmForceKillGroup,
             titleVisibility: .visible
         ) {
-            Button("强制结束 (SIGKILL)", role: .destructive) {
+            Button(L("Force Quit (SIGKILL)", "强制结束 (SIGKILL)"), role: .destructive) {
                 store.terminateGroup(group, force: true)
             }
-            Button("取消", role: .cancel) {}
+            Button(L("Cancel", "取消"), role: .cancel) {}
         } message: {
-            Text("未保存的文档与工作状态将会丢失。")
+            Text(L("Unsaved documents and state will be lost.", "未保存的文档与工作状态将会丢失。"))
         }
         .confirmationDialog(
-            "停止子进程 \(pendingKillProcess?.name ?? "") (PID \(pendingKillProcess.map { MetricFormat.pid($0.pid) } ?? ""))？",
+            L(
+                "Stop sub-process \(pendingKillProcess?.name ?? "") (PID \(pendingKillProcess.map { MetricFormat.pid($0.pid) } ?? ""))?",
+                "停止子进程 \(pendingKillProcess?.name ?? "") (PID \(pendingKillProcess.map { MetricFormat.pid($0.pid) } ?? ""))？"
+            ),
             isPresented: Binding(
                 get: { pendingKillProcess != nil },
                 set: { if !$0 { pendingKillProcess = nil } }
@@ -461,16 +472,16 @@ struct ProcessInspectorPanel: View {
             titleVisibility: .visible
         ) {
             if let proc = pendingKillProcess {
-                Button("安全停止 (SIGTERM)") {
+                Button(L("Graceful Stop (SIGTERM)", "安全停止 (SIGTERM)")) {
                     store.terminateProcess(pid: proc.pid, uid: proc.uid, name: proc.name, force: false)
                     pendingKillProcess = nil
                 }
-                Button("强制结束 (SIGKILL)", role: .destructive) {
+                Button(L("Force Quit (SIGKILL)", "强制结束 (SIGKILL)"), role: .destructive) {
                     store.terminateProcess(pid: proc.pid, uid: proc.uid, name: proc.name, force: true)
                     pendingKillProcess = nil
                 }
             }
-            Button("取消", role: .cancel) { pendingKillProcess = nil }
+            Button(L("Cancel", "取消"), role: .cancel) { pendingKillProcess = nil }
         }
     }
 

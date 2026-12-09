@@ -182,7 +182,7 @@ impl CollectorEngine {
             if iface == "en0" {
                 "Wi-Fi".to_string()
             } else {
-                "以太网".to_string()
+                "Ethernet".to_string()
             }
         });
         let net_ip_raw = ffi::cbuf_string(&raw_vitals.net_ipv4);
@@ -192,10 +192,10 @@ impl CollectorEngine {
         let fan_count = raw_smc.fan_count.clamp(0, 4) as usize;
         for (idx, f) in raw_smc.fans.iter().enumerate().take(fan_count) {
             let label = match (fan_count, idx) {
-                (2, 0) => "左风扇".to_string(),
-                (2, 1) => "右风扇".to_string(),
-                (1, 0) => "系统风扇".to_string(),
-                _ => format!("风扇 {}", idx + 1),
+                (2, 0) => "Left Fan".to_string(),
+                (2, 1) => "Right Fan".to_string(),
+                (1, 0) => "System Fan".to_string(),
+                _ => format!("Fan {}", idx + 1),
             };
             fans.push(FanInfo {
                 index: idx as u32,

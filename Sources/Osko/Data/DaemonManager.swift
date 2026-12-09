@@ -43,7 +43,10 @@ public enum DaemonManager {
             guard let sourceBin = locateDaemonBinary() else {
                 return DaemonActionOutcome(
                     success: false,
-                    message: "未找到内置 oskod 采集程序，请先执行 ./scripts/build-app.sh 编译"
+                    message: LStatic(
+                        "Bundled oskod binary not found. Run ./scripts/build-app.sh first.",
+                        "未找到内置 oskod 采集程序，请先执行 ./scripts/build-app.sh 编译"
+                    )
                 )
             }
             let appSupport = OskoPaths.dataDirectory
@@ -111,11 +114,29 @@ public enum DaemonManager {
                 let boot = runTool("/bin/launchctl", ["bootstrap", "gui/\(uid)", plistURL.path])
                 let kick = runTool("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(label)"])
                 if boot || kick {
-                    return DaemonActionOutcome(success: true, message: "后台采集服务已安装并启动（支持登录自启）")
+                    return DaemonActionOutcome(
+                        success: true,
+                        message: LStatic(
+                            "Background daemon installed and started (auto-starts at login)",
+                            "后台采集服务已安装并启动（支持登录自启）"
+                        )
+                    )
                 }
-                return DaemonActionOutcome(success: false, message: "launchctl 启动失败，请检查系统日志")
+                return DaemonActionOutcome(
+                    success: false,
+                    message: LStatic(
+                        "launchctl failed to start daemon; check system logs",
+                        "launchctl 启动失败，请检查系统日志"
+                    )
+                )
             } catch {
-                return DaemonActionOutcome(success: false, message: "安装失败：\(error.localizedDescription)")
+                return DaemonActionOutcome(
+                    success: false,
+                    message: LStatic(
+                        "Install failed: \(error.localizedDescription)",
+                        "安装失败：\(error.localizedDescription)"
+                    )
+                )
             }
         }.value
     }
@@ -124,9 +145,18 @@ public enum DaemonManager {
         await Task.detached(priority: .userInitiated) {
             let uid = getuid()
             if runTool("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(label)"]) {
-                return DaemonActionOutcome(success: true, message: "已重启后台采集服务")
+                return DaemonActionOutcome(
+                    success: true,
+                    message: LStatic("Background daemon restarted", "已重启后台采集服务")
+                )
             }
-            return DaemonActionOutcome(success: false, message: "重启失败，请尝试重新安装后台服务")
+            return DaemonActionOutcome(
+                success: false,
+                message: LStatic(
+                    "Restart failed; try reinstalling the background service",
+                    "重启失败，请尝试重新安装后台服务"
+                )
+            )
         }.value
     }
 
@@ -135,7 +165,13 @@ public enum DaemonManager {
             let uid = getuid()
             _ = runTool("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"])
             try? FileManager.default.removeItem(at: OskoPaths.socketURL)
-            return DaemonActionOutcome(success: true, message: "已停止后台采集服务（历史 SQLite 数据已保留）")
+            return DaemonActionOutcome(
+                success: true,
+                message: LStatic(
+                    "Background daemon stopped (SQLite history preserved)",
+                    "已停止后台采集服务（历史 SQLite 数据已保留）"
+                )
+            )
         }.value
     }
 

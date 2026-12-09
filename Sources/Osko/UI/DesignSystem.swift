@@ -510,12 +510,13 @@ public enum MetricFormat {
         return "\(seconds)s"
     }
 
+    @MainActor
     public static func relativeAgo(fromUnix ts: Int64) -> String {
         let diff = max(0, Int64(Date().timeIntervalSince1970) - ts)
-        if diff < 60 { return "\(diff) 秒" }
-        if diff < 3600 { return "\(diff / 60) 分钟" }
-        if diff < 86_400 { return "\(diff / 3600) 小时" }
-        return "\(diff / 86_400) 天"
+        if diff < 60 { return L("\(diff)s ago", "\(diff) 秒前") }
+        if diff < 3600 { return L("\(diff / 60)m ago", "\(diff / 60) 分钟前") }
+        if diff < 86_400 { return L("\(diff / 3600)h ago", "\(diff / 3600) 小时前") }
+        return L("\(diff / 86_400)d ago", "\(diff / 86_400) 天前")
     }
 
     private static let hmFormatter: DateFormatter = {

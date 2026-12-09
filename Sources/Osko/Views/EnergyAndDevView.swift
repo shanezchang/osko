@@ -4,17 +4,19 @@ struct EnergyAndDevView: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.colorScheme) private var scheme
 
-    private let runtimeFilters: [(id: String, label: String)] = [
-        ("all", "全部"),
-        ("listening", "仅监听端口"),
-        ("python", "Python"),
-        ("node", "Node"),
-        ("rust", "Rust"),
-        ("docker", "Docker"),
-        ("lsp", "LSP"),
-        ("tunnel", "SSH 隧道"),
-        ("server", "其他服务")
-    ]
+    private var runtimeFilters: [(id: String, label: String)] {
+        [
+            ("all", L("All", "全部")),
+            ("listening", L("Listening", "仅监听端口")),
+            ("python", "Python"),
+            ("node", "Node"),
+            ("rust", "Rust"),
+            ("docker", "Docker"),
+            ("lsp", "LSP"),
+            ("tunnel", L("SSH Tunnel", "SSH 隧道")),
+            ("server", L("Other", "其他服务"))
+        ]
+    }
 
     var body: some View {
         ScrollView {
@@ -53,7 +55,7 @@ struct EnergyAndDevView: View {
             HStack(spacing: 8) {
                 if let w = host?.powerWatts {
                     GlassMetricLens(
-                        label: "实时功耗",
+                        label: L("Power", "实时功耗"),
                         value: String(format: "%.1f W", w),
                         dotColor: LoadTheme.systemCPU(scheme),
                         tint: LoadTheme.systemCPU(scheme)
@@ -61,7 +63,7 @@ struct EnergyAndDevView: View {
                 }
                 if let aw = hw?.adapterWatts {
                     GlassStatusPill(
-                        text: "\(aw)W 适配器",
+                        text: L("\(aw)W Adapter", "\(aw)W 适配器"),
                         icon: "powerplug.fill",
                         tint: LoadTheme.userCPU(scheme),
                         foreground: LoadTheme.userCPU(scheme)
@@ -69,15 +71,15 @@ struct EnergyAndDevView: View {
                 }
                 if let batt = host?.batteryPct {
                     GlassMetricLens(
-                        label: "电池",
+                        label: L("Battery", "电池"),
                         value: String(format: "%.0f%%", batt),
                         icon: "battery.100percent"
                     )
                 }
                 Spacer(minLength: 4)
                 GlassMetricLens(
-                    label: "监听端口",
-                    value: "\(portCount) 个进程",
+                    label: L("Listeners", "监听端口"),
+                    value: L("\(portCount) proc", "\(portCount) 个进程"),
                     dotColor: LoadTheme.memoryApp(scheme)
                 )
             }
@@ -92,12 +94,12 @@ struct EnergyAndDevView: View {
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.systemCPU(scheme)) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Label("功耗与电池", systemImage: "bolt.batteryblock")
+                    Label(L("Power & Battery", "功耗与电池"), systemImage: "bolt.batteryblock")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     if let aw = hw?.adapterWatts {
                         SubtleStatusPill(
-                            text: "\(aw)W 适配器",
+                            text: L("\(aw)W Adapter", "\(aw)W 适配器"),
                             tint: LoadTheme.userCPU(scheme)
                         )
                     }
@@ -109,11 +111,11 @@ struct EnergyAndDevView: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("实时功耗")
+                        Text(L("System Power", "实时功耗"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                         if let dc = host?.dcInWatts {
-                            Text(String(format: "DC 输入 %.1f W", dc))
+                            Text(L(String(format: "DC In %.1f W", dc), String(format: "DC 输入 %.1f W", dc)))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
@@ -135,23 +137,28 @@ struct EnergyAndDevView: View {
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
                     metricPair(
-                        "电量与供电",
+                        L("Charge & Source", "电量与供电"),
                         host?.batteryPct.map { pct in
-                            let mode = (host?.charging == true) ? "充电中" : ((host?.externalPower == true) ? "电源" : "电池")
+                            let mode = (host?.charging == true)
+                                ? L("Charging", "充电中")
+                                : ((host?.externalPower == true) ? L("AC Power", "电源") : L("Battery", "电池"))
                             return String(format: "%.0f%% · %@", pct, mode)
                         } ?? "—"
                     )
-                    metricPair("电池健康度", host?.batteryHealthPct.map { String(format: "%.1f%%", $0) } ?? "—")
-                    metricPair("电池温度", host?.batteryTempC.map { String(format: "%.1f °C", $0) } ?? (host?.thermalLabel ?? "—"))
+                    metricPair(L("Battery Health", "电池健康度"), host?.batteryHealthPct.map { String(format: "%.1f%%", $0) } ?? "—")
+                    metricPair(L("Battery Temp", "电池温度"), host?.batteryTempC.map { String(format: "%.1f °C", $0) } ?? (host?.thermalLabel ?? "—"))
                     metricPair(
-                        "电池循环",
+                        L("Cycle Count", "电池循环"),
                         host?.batteryCycles.map { cyc in
-                            if let d = host?.batteryDesignCycles { return "\(cyc) / \(d) 次" }
-                            return "\(cyc) 次"
+                            if let d = host?.batteryDesignCycles { return L("\(cyc) / \(d)", "\(cyc) / \(d) 次") }
+                            return L("\(cyc)", "\(cyc) 次")
                         } ?? "—"
                     )
-                    metricPair("近 24h 估算耗电", tot24.energyWh > 0.05 ? String(format: "%.1f Wh", tot24.energyWh) : "累积中")
-                    metricPair("近 24h 峰值功耗", tot24.peakPowerWatts.map { String(format: "%.1f W", $0) } ?? "—")
+                    metricPair(
+                        L("24h Energy Est.", "近 24h 估算耗电"),
+                        tot24.energyWh > 0.05 ? String(format: "%.1f Wh", tot24.energyWh) : L("Measuring", "累积中")
+                    )
+                    metricPair(L("24h Peak Power", "近 24h 峰值功耗"), tot24.peakPowerWatts.map { String(format: "%.1f W", $0) } ?? "—")
                 }
             }
         }
@@ -171,16 +178,16 @@ struct EnergyAndDevView: View {
         return LiquidGlassPanel(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("高频唤醒", systemImage: "alarm")
+                    Label(L("High Wakeups", "高频唤醒"), systemImage: "alarm")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    Text("次/秒 · 影响休眠与续航")
+                    Text(L("Wakeups/s · impacts sleep & battery", "次/秒 · 影响休眠与续航"))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
 
                 if topWk.isEmpty {
-                    Text("当前无高唤醒后台进程。")
+                    Text(L("No high-wakeup background processes right now.", "当前无高唤醒后台进程。"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 20)
@@ -229,7 +236,7 @@ struct EnergyAndDevView: View {
         return WorkbenchCard(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("本地服务与端口（\(services.count)）", systemImage: "terminal")
+                    Label(L("Local Services & Ports (\(services.count))", "本地服务与端口（\(services.count)）"), systemImage: "terminal")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -253,18 +260,18 @@ struct EnergyAndDevView: View {
                 }
 
                 if services.isEmpty {
-                    Text("当前筛选条件下未检测到活跃开发进程或监听端口。")
+                    Text(L("No active dev processes or listening ports matching this filter.", "当前筛选条件下未检测到活跃开发进程或监听端口。"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 16)
                 } else {
                     HStack(spacing: 10) {
-                        Text("类型").frame(width: 60, alignment: .leading)
-                        Text("进程").frame(width: 155, alignment: .leading)
-                        Text("监听端口").frame(width: 138, alignment: .leading)
-                        Text("工作目录").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("内存").frame(width: 78, alignment: .trailing)
-                        Text("操作").frame(width: 68, alignment: .trailing)
+                        Text(L("Type", "类型")).frame(width: 60, alignment: .leading)
+                        Text(L("Process", "进程")).frame(width: 155, alignment: .leading)
+                        Text(L("Ports", "监听端口")).frame(width: 138, alignment: .leading)
+                        Text(L("Working Directory", "工作目录")).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(L("Memory", "内存")).frame(width: 78, alignment: .trailing)
+                        Text(L("Action", "操作")).frame(width: 68, alignment: .trailing)
                     }
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
@@ -327,7 +334,7 @@ struct EnergyAndDevView: View {
                                                 .foregroundStyle(.tertiary)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("在 Finder 中打开工作目录")
+                                        .help(L("Reveal working directory in Finder", "在 Finder 中打开工作目录"))
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,7 +347,7 @@ struct EnergyAndDevView: View {
                                 Button {
                                     store.terminateProcess(pid: svc.pid, uid: getuid(), name: svc.name, force: false)
                                 } label: {
-                                    Text("停止")
+                                    Text(L("Stop", "停止"))
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 9)

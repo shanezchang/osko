@@ -14,16 +14,17 @@ public enum WorkbenchSection: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    @MainActor
     public var title: String {
         switch self {
-        case .overview: return "概览"
-        case .timeline: return "时间轴"
-        case .silicon: return "芯片"
-        case .memory: return "内存"
-        case .storageNet: return "磁盘与网络"
-        case .processes: return "进程"
-        case .energyDev: return "电源与端口"
-        case .daemon: return "后台服务"
+        case .overview: return L("Overview", "概览")
+        case .timeline: return L("Timeline", "时间轴")
+        case .silicon: return L("Silicon", "芯片")
+        case .memory: return L("Memory", "内存")
+        case .storageNet: return L("Storage & Net", "磁盘与网络")
+        case .processes: return L("Processes", "进程")
+        case .energyDev: return L("Power & Ports", "电源与端口")
+        case .daemon: return L("Settings", "设置")
         }
     }
 
@@ -36,7 +37,7 @@ public enum WorkbenchSection: String, CaseIterable, Identifiable, Sendable {
         case .storageNet: return "internaldrive"
         case .processes: return "square.stack.3d.up"
         case .energyDev: return "bolt.fill"
-        case .daemon: return "server.rack"
+        case .daemon: return "gearshape"
         }
     }
 }
@@ -50,13 +51,14 @@ public enum TimeRangePreset: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    @MainActor
     public var label: String {
         switch self {
-        case .m15: return "15 分钟"
-        case .h1: return "1 小时"
-        case .h6: return "6 小时"
-        case .h24: return "24 小时"
-        case .d7: return "7 天"
+        case .m15: return L("15m", "15 分钟")
+        case .h1: return L("1h", "1 小时")
+        case .h6: return L("6h", "6 小时")
+        case .h24: return L("24h", "24 小时")
+        case .d7: return L("7d", "7 天")
         }
     }
 
@@ -78,12 +80,13 @@ public enum MemoryWindowPreset: String, CaseIterable, Identifiable, Sendable {
     case h24 = "24h"
 
     public var id: String { rawValue }
+    @MainActor
     public var label: String {
         switch self {
-        case .m15: return "15 分钟"
-        case .h1: return "1 小时"
-        case .h6: return "6 小时"
-        case .h24: return "24 小时"
+        case .m15: return L("15m", "15 分钟")
+        case .h1: return L("1h", "1 小时")
+        case .h6: return L("6h", "6 小时")
+        case .h24: return L("24h", "24 小时")
         }
     }
 
@@ -104,12 +107,13 @@ public enum ProcessSortKey: String, CaseIterable, Identifiable, Sendable {
     case disk
 
     public var id: String { rawValue }
+    @MainActor
     public var label: String {
         switch self {
         case .cpu: return "CPU 30s"
-        case .memory: return "内存"
-        case .wakeups: return "唤醒/s"
-        case .disk: return "磁盘 I/O"
+        case .memory: return L("Memory", "内存")
+        case .wakeups: return L("Wakeups/s", "唤醒/s")
+        case .disk: return L("Disk I/O", "磁盘 I/O")
         }
     }
 }
@@ -121,12 +125,13 @@ public enum ProcessCategoryFilter: String, CaseIterable, Identifiable, Sendable 
     case system
 
     public var id: String { rawValue }
+    @MainActor
     public var label: String {
         switch self {
-        case .all: return "全部"
-        case .application: return "应用"
-        case .background: return "后台"
-        case .system: return "系统"
+        case .all: return L("All", "全部")
+        case .application: return L("Apps", "应用")
+        case .background: return L("Background", "后台")
+        case .system: return L("System", "系统")
         }
     }
 }
@@ -138,12 +143,13 @@ public enum RangeSortKey: String, CaseIterable, Identifiable, Sendable {
     case disk
 
     public var id: String { rawValue }
+    @MainActor
     public var label: String {
         switch self {
-        case .cpuAvg: return "CPU 均值"
-        case .memPeak: return "内存峰值"
-        case .wakeups: return "唤醒/s"
-        case .disk: return "磁盘总量"
+        case .cpuAvg: return L("Avg CPU", "CPU 均值")
+        case .memPeak: return L("Peak Mem", "内存峰值")
+        case .wakeups: return L("Wakeups/s", "唤醒/s")
+        case .disk: return L("Disk I/O", "磁盘总量")
         }
     }
 }
@@ -198,6 +204,20 @@ public struct FanInfoDTO: Codable, Sendable, Identifiable, Equatable {
     public var ratio: Double {
         guard maxRpm > 0 else { return 0 }
         return max(0, min(1, rpm / maxRpm))
+    }
+
+    @MainActor
+    public var localizedName: String {
+        switch name {
+        case "Left Fan", "左风扇": return L("Left Fan", "左风扇")
+        case "Right Fan", "右风扇": return L("Right Fan", "右风扇")
+        case "System Fan", "系统风扇": return L("System Fan", "系统风扇")
+        default:
+            if name.hasPrefix("Fan ") || name.hasPrefix("风扇") {
+                return L("Fan \(index + 1)", "风扇 \(index + 1)")
+            }
+            return name
+        }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -307,20 +327,31 @@ public struct HostTelemetryDTO: Codable, Sendable, Equatable {
         return ps.map(\.total).reduce(0, +) / Double(ps.count)
     }
 
+    @MainActor
     public var thermalLabel: String {
         switch thermalLevel {
-        case 0: return "正常"
-        case 1: return "偏温"
-        case 2: return "较热"
-        default: return "过热降频"
+        case 0: return L("Nominal", "正常")
+        case 1: return L("Fair", "偏温")
+        case 2: return L("Serious", "较热")
+        default: return L("Throttling", "过热降频")
         }
     }
 
+    @MainActor
     public var pressureLabel: String {
         switch memPressure {
-        case 4...: return "严重"
-        case 2...: return "偏高"
-        default: return "平稳"
+        case 4...: return L("Critical", "严重")
+        case 2...: return L("Elevated", "偏高")
+        default: return L("Normal", "平稳")
+        }
+    }
+
+    @MainActor
+    public var localizedNetType: String {
+        switch netType {
+        case "Ethernet", "以太网": return L("Ethernet", "以太网")
+        case let t? where !t.isEmpty: return t
+        default: return L("Network", "网络")
         }
     }
 
@@ -408,11 +439,12 @@ public struct ProcessItemDTO: Codable, Sendable, Identifiable, Equatable {
         return Date(timeIntervalSince1970: Double(startedUs) / 1_000_000.0)
     }
 
+    @MainActor
     public var sourceLabel: String {
         switch source {
-        case "native": return "原生"
-        case "system_ps": return "ps 补充"
-        default: return "受限"
+        case "native": return L("Native", "原生")
+        case "system_ps": return L("ps fallback", "ps 补充")
+        default: return L("Restricted", "受限")
         }
     }
 
@@ -456,19 +488,21 @@ public struct AppGroupDTO: Codable, Sendable, Identifiable, Equatable {
     public var id: String { key }
     public var diskTotalBps: Double { diskReadBps + diskWriteBps }
 
+    @MainActor
     public var categoryLabel: String {
         switch category {
-        case "application": return "应用"
-        case "system": return "系统"
-        default: return "后台"
+        case "application": return L("App", "应用")
+        case "system": return L("System", "系统")
+        default: return L("Background", "后台")
         }
     }
 
+    @MainActor
     public var attributionLabel: String {
         switch primaryAttribution {
-        case "bundle": return "应用 Bundle 路径"
-        case "parent_chain": return "父进程链归属"
-        default: return "独立进程"
+        case "bundle": return L("App Bundle", "应用 Bundle 路径")
+        case "parent_chain": return L("Parent Chain", "父进程链归属")
+        default: return L("Standalone", "独立进程")
         }
     }
 
@@ -602,15 +636,93 @@ public struct IncidentDTO: Codable, Sendable, Identifiable, Equatable {
 
     public var isCritical: Bool { severity == "critical" }
 
+    @MainActor
     public var kindLabel: String {
         switch kind {
-        case "cpu_spike": return "CPU 高负载"
-        case "memory_pressure": return "内存压力"
-        case "swap_surge": return "Swap 增长"
-        case "disk_storm": return "磁盘高负载"
-        case "thermal_throttle": return "温控降频"
-        case "wakeup_storm": return "高频唤醒"
-        default: return "系统异常"
+        case "cpu_spike": return L("CPU Spike", "CPU 高负载")
+        case "memory_pressure": return L("Memory Pressure", "内存压力")
+        case "swap_surge": return L("Swap Surge", "Swap 增长")
+        case "disk_storm": return L("Heavy Disk I/O", "磁盘高负载")
+        case "thermal_throttle": return L("Thermal Throttling", "温控降频")
+        case "wakeup_storm": return L("High Wakeups", "高频唤醒")
+        default: return L("System Anomaly", "系统异常")
+        }
+    }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch kind {
+        case "cpu_spike":
+            let v = Int(peakValue.rounded())
+            return L("CPU Spike \(v)%", "CPU 高负载 \(v)%")
+        case "memory_pressure":
+            let v = Int(peakValue.rounded())
+            return L("Memory Pressure (\(v)% used)", "内存压力偏高（已用 \(v)%）")
+        case "swap_surge":
+            let v = String(format: "%.1f", peakValue)
+            return L("Swap Grew to \(v) GiB", "Swap 增长至 \(v) GiB")
+        case "disk_storm":
+            let v = Int(peakValue.rounded())
+            return L("Heavy Disk I/O \(v) MB/s", "磁盘高负载 \(v) MB/s")
+        case "thermal_throttle":
+            return L("Thermal Throttling", "系统触发温控降频")
+        case "wakeup_storm":
+            let v = Int(peakValue.rounded())
+            return L("High Wakeups \(v)/s", "高频唤醒 \(v)/s")
+        default:
+            return title
+        }
+    }
+
+    @MainActor
+    public var localizedSummary: String {
+        let dur = max(5, endTs - startTs)
+        let details = parsedDetails
+        switch kind {
+        case "cpu_spike":
+            let sep = L(", ", "、")
+            let topList = parsePairs(details?["top"]).prefix(2).map { "\($0.0) \(Int($0.1.rounded()))%" }.joined(separator: sep)
+            let desc = topList.isEmpty ? (primaryAppName ?? L("System", "系统负载")) : topList
+            return L("Sustained \(dur)s · \(desc)", "持续 \(dur)s · \(desc)")
+        case "memory_pressure":
+            let sep = L(", ", "、")
+            let topList = parsePairs(details?["top_gb"]).prefix(2).map { String(format: "%@ %.1fG", $0.0, $0.1) }.joined(separator: sep)
+            let desc = topList.isEmpty ? (primaryAppName ?? "—") : topList
+            return L("Top consumers: \(desc)", "主要占用：\(desc)")
+        case "swap_surge":
+            let deltaMb = (details?["delta_mb"] as? Double) ?? 0
+            let app = primaryAppName ?? L("Unknown", "未知")
+            return L(
+                String(format: "+%.0f MiB in 5m · Top app: %@", deltaMb, app),
+                String(format: "5 分钟内新增 %.0f MiB · 最大内存应用：%@", deltaMb, app)
+            )
+        case "disk_storm":
+            let app = primaryAppName ?? L("System I/O", "系统 I/O")
+            return L("Sustained \(dur)s · Primary: \(app)", "持续 \(dur)s · 主要进程：\(app)")
+        case "thermal_throttle":
+            let app = primaryAppName ?? L("Heavy load", "高负载任务")
+            return L("Sustained \(dur)s · Primary: \(app)", "持续 \(dur)s · 期间主要负载：\(app)")
+        case "wakeup_storm":
+            let app = primaryAppName ?? L("Unknown app", "未知应用")
+            return L("\(app) frequently waking CPU", "\(app) 频繁唤醒 CPU 影响休眠与续航")
+        default:
+            return summary
+        }
+    }
+
+    private var parsedDetails: [String: Any]? {
+        guard let data = detailsJson.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return obj
+    }
+
+    private func parsePairs(_ raw: Any?) -> [(String, Double)] {
+        guard let arr = raw as? [[Any]] else { return [] }
+        return arr.compactMap { pair in
+            guard pair.count >= 2, let name = pair[0] as? String else { return nil }
+            let val = (pair[1] as? Double) ?? (pair[1] as? NSNumber)?.doubleValue ?? 0
+            return (name, val)
         }
     }
 

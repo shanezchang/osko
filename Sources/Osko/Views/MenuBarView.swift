@@ -9,12 +9,13 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    @MainActor
     var label: String {
         switch self {
-        case .compact: return "精简"
-        case .full: return "全指标"
-        case .thermalPower: return "温功"
-        case .iconOnly: return "图标"
+        case .compact: return L("Compact", "精简")
+        case .full: return L("Full", "全指标")
+        case .thermalPower: return L("Thermal", "温功")
+        case .iconOnly: return L("Icon", "图标")
         }
     }
 }
@@ -194,7 +195,7 @@ struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(.glass)
                 .controlSize(.small)
-                .help("打开 Osko 主窗口")
+                .help(L("Open Osko window", "打开 Osko 主窗口"))
             }
 
             // 2x2 Batched Liquid Glass Quick Vitals
@@ -205,17 +206,22 @@ struct MenuBarPopoverView: View {
                             title: "CPU",
                             icon: "cpu",
                             value: MetricFormat.percent(host?.cpuTotal, decimals: 0),
-                            sub: host.map { "E \(Int($0.efficiencyClusterAvg.rounded()))% · P \(Int($0.performanceClusterAvg.rounded()))%" } ?? "等待采样",
+                            sub: host.map { "E \(Int($0.efficiencyClusterAvg.rounded()))% · P \(Int($0.performanceClusterAvg.rounded()))%" } ?? L("Sampling…", "等待采样"),
                             tint: LoadTheme.userCPU(scheme)
                         ) {
                             openSection(.silicon)
                         }
 
                         metricTile(
-                            title: "内存",
+                            title: L("Memory", "内存"),
                             icon: "memorychip",
                             value: MetricFormat.compactMemory(host?.memUsed),
-                            sub: host.map { "共 \(MetricFormat.compactMemory($0.memPhysical)) · 压缩 \(MetricFormat.compactMemory($0.memCompressed))" } ?? "—",
+                            sub: host.map {
+                                L(
+                                    "of \(MetricFormat.compactMemory($0.memPhysical)) · Comp \(MetricFormat.compactMemory($0.memCompressed))",
+                                    "共 \(MetricFormat.compactMemory($0.memPhysical)) · 压缩 \(MetricFormat.compactMemory($0.memCompressed))"
+                                )
+                            } ?? "—",
                             tint: LoadTheme.memoryApp(scheme)
                         ) {
                             openSection(.memory)
@@ -224,12 +230,12 @@ struct MenuBarPopoverView: View {
 
                     HStack(spacing: 8) {
                         let fanText: String = {
-                            guard let fans = host?.fans, !fans.isEmpty else { return "静音" }
+                            guard let fans = host?.fans, !fans.isEmpty else { return L("Silent", "静音") }
                             let maxRpm = Int((fans.map(\.rpm).max() ?? 0).rounded())
                             return maxRpm > 0 ? "\(maxRpm) RPM" : "0 RPM"
                         }()
                         metricTile(
-                            title: "温度与 GPU",
+                            title: L("Thermal & GPU", "温度与 GPU"),
                             icon: "thermometer.medium",
                             value: host?.cpuTempC.map { String(format: "%.0f°C", $0) } ?? "—",
                             sub: "GPU \(host?.gpuPct.map { "\(Int($0.rounded()))%" } ?? "—") · \(fanText)",
@@ -239,7 +245,7 @@ struct MenuBarPopoverView: View {
                         }
 
                         metricTile(
-                            title: "功耗与网络",
+                            title: L("Power & Net", "功耗与网络"),
                             icon: "bolt.fill",
                             value: host?.powerWatts.map { String(format: "%.1f W", $0) } ?? "—",
                             sub: host.map { "↓\(MetricFormat.rate($0.netInBps))" } ?? "—",
@@ -263,10 +269,13 @@ struct MenuBarPopoverView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(inc.isCritical ? LoadTheme.critical(scheme) : LoadTheme.systemCPU(scheme))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(inc.title)
+                            Text(inc.localizedTitle)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
-                            Text("\(MetricFormat.relativeAgo(fromUnix: inc.endTs))前 · 点击查看时段")
+                            Text(L(
+                                "\(MetricFormat.relativeAgo(fromUnix: inc.endTs)) · Inspect window",
+                                "\(MetricFormat.relativeAgo(fromUnix: inc.endTs)) · 点击查看时段"
+                            ))
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                         }
@@ -290,11 +299,11 @@ struct MenuBarPopoverView: View {
             if !topApps.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                        Text("主要进程")
+                        Text(L("Top Processes", "主要进程"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("全部 ›") {
+                        Button(L("All ›", "全部 ›")) {
                             openSection(.processes)
                         }
                         .buttonStyle(.link)
@@ -336,7 +345,7 @@ struct MenuBarPopoverView: View {
             // Footer: Menu Bar Mode + Actions
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
-                    Text("菜单栏")
+                    Text(L("Menu Bar", "菜单栏"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -349,14 +358,14 @@ struct MenuBarPopoverView: View {
 
                 GlassEffectContainer(spacing: 8) {
                     HStack(spacing: 8) {
-                        Button("打开主窗口") {
+                        Button(L("Open Osko", "打开主窗口")) {
                             openSection(store.selectedSection)
                         }
                         .buttonStyle(.glassProminent)
                         .controlSize(.small)
                         .frame(maxWidth: .infinity)
 
-                        Button("退出") {
+                        Button(L("Quit", "退出")) {
                             NSApp.terminate(nil)
                         }
                         .buttonStyle(.glass)
@@ -366,7 +375,7 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 342)
+        .frame(width: 356)
     }
 
     private func openSection(_ section: WorkbenchSection) {

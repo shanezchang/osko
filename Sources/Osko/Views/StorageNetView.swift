@@ -51,7 +51,7 @@ struct StorageNetView: View {
 
                 if host?.netVpnActive == true {
                     GlassStatusPill(
-                        text: "隧道活跃",
+                        text: L("VPN Active", "隧道活跃"),
                         icon: "lock.shield.fill",
                         tint: LoadTheme.memoryApp(scheme),
                         foreground: LoadTheme.memoryApp(scheme)
@@ -60,7 +60,7 @@ struct StorageNetView: View {
 
                 if let hw {
                     GlassMetricLens(
-                        label: "已运行",
+                        label: L("Uptime", "已运行"),
                         value: MetricFormat.duration(hw.systemUptimeSecs),
                         icon: "clock"
                     )
@@ -81,7 +81,7 @@ struct StorageNetView: View {
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.userCPU(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("磁盘", systemImage: "internaldrive.fill")
+                    Label(L("Storage", "磁盘"), systemImage: "internaldrive.fill")
                         .font(.system(size: 13.5, weight: .semibold))
                     if let model = hw?.diskModel {
                         Text(model)
@@ -111,10 +111,16 @@ struct StorageNetView: View {
                 if let h = host, h.diskTotalBytes > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("已用 \(MetricFormat.storageDecimal(h.diskUsedBytes)) / \(MetricFormat.storageDecimal(h.diskTotalBytes))")
+                            Text(L(
+                                "Used \(MetricFormat.storageDecimal(h.diskUsedBytes)) / \(MetricFormat.storageDecimal(h.diskTotalBytes))",
+                                "已用 \(MetricFormat.storageDecimal(h.diskUsedBytes)) / \(MetricFormat.storageDecimal(h.diskTotalBytes))"
+                            ))
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                             Spacer()
-                            Text("可用 \(MetricFormat.storageDecimal(h.diskAvailBytes))（\(Int((1 - h.diskUsedRatio) * 100))% 剩余）")
+                            Text(L(
+                                "Available \(MetricFormat.storageDecimal(h.diskAvailBytes)) (\(Int((1 - h.diskUsedRatio) * 100))% free)",
+                                "可用 \(MetricFormat.storageDecimal(h.diskAvailBytes))（\(Int((1 - h.diskUsedRatio) * 100))% 剩余）"
+                            ))
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
@@ -132,25 +138,31 @@ struct StorageNetView: View {
 
                 // 4-metric summary tiles
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ioTile("实时读取", MetricFormat.rate(host?.diskReadBps ?? 0), color: LoadTheme.userCPU(scheme))
-                    ioTile("实时写入", MetricFormat.rate(host?.diskWriteBps ?? 0), color: LoadTheme.systemCPU(scheme))
+                    ioTile(L("Live Read", "实时读取"), MetricFormat.rate(host?.diskReadBps ?? 0), color: LoadTheme.userCPU(scheme))
+                    ioTile(L("Live Write", "实时写入"), MetricFormat.rate(host?.diskWriteBps ?? 0), color: LoadTheme.systemCPU(scheme))
                     ioTile(
-                        "近 \(store.ioWindow.label) 累计读写",
-                        "读 \(MetricFormat.memory(tot.diskReadBytes)) · 写 \(MetricFormat.memory(tot.diskWriteBytes))",
+                        L("Last \(store.ioWindow.label) Total", "近 \(store.ioWindow.label) 累计读写"),
+                        L(
+                            "R \(MetricFormat.memory(tot.diskReadBytes)) · W \(MetricFormat.memory(tot.diskWriteBytes))",
+                            "读 \(MetricFormat.memory(tot.diskReadBytes)) · 写 \(MetricFormat.memory(tot.diskWriteBytes))"
+                        ),
                         color: .secondary
                     )
                     ioTile(
-                        "开机累计读写",
-                        "读 \(MetricFormat.memory(host?.diskReadTotalBytes ?? 0)) · 写 \(MetricFormat.memory(host?.diskWriteTotalBytes ?? 0))",
+                        L("Since Boot Total", "开机累计读写"),
+                        L(
+                            "R \(MetricFormat.memory(host?.diskReadTotalBytes ?? 0)) · W \(MetricFormat.memory(host?.diskWriteTotalBytes ?? 0))",
+                            "读 \(MetricFormat.memory(host?.diskReadTotalBytes ?? 0)) · 写 \(MetricFormat.memory(host?.diskWriteTotalBytes ?? 0))"
+                        ),
                         color: .secondary
                     )
                 }
 
                 // Dual Disk R/W throughput curve
                 dualRateChart(
-                    title: "磁盘吞吐 · 近 \(store.ioWindow.label)",
-                    labelA: "读",
-                    labelB: "写",
+                    title: L("Disk Throughput · Last \(store.ioWindow.label)", "磁盘吞吐 · 近 \(store.ioWindow.label)"),
+                    labelA: L("Read", "读"),
+                    labelB: L("Write", "写"),
                     seriesA: pts.map(\.diskReadBps),
                     seriesB: pts.map(\.diskWriteBps),
                     colorA: LoadTheme.userCPU(scheme),
@@ -160,7 +172,7 @@ struct StorageNetView: View {
                 // Active Disk I/O Top Apps
                 if !topDisk.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("磁盘活跃进程")
+                        Text(L("Active Disk Processes", "磁盘活跃进程"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                         let maxRate = max(1024.0, topDisk.map(\.diskTotalBps).max() ?? 1024.0)
@@ -176,11 +188,11 @@ struct StorageNetView: View {
                                         .lineLimit(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     MicroMetricBar(ratio: g.diskTotalBps / maxRate, color: LoadTheme.systemCPU(scheme), width: 64, height: 5)
-                                    Text("读 \(MetricFormat.rate(g.diskReadBps))")
+                                    Text(L("R \(MetricFormat.rate(g.diskReadBps))", "读 \(MetricFormat.rate(g.diskReadBps))"))
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(.secondary)
                                         .frame(width: 92, alignment: .trailing)
-                                    Text("写 \(MetricFormat.rate(g.diskWriteBps))")
+                                    Text(L("W \(MetricFormat.rate(g.diskWriteBps))", "写 \(MetricFormat.rate(g.diskWriteBps))"))
                                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                                         .foregroundStyle(.primary)
                                         .frame(width: 92, alignment: .trailing)
@@ -207,10 +219,10 @@ struct StorageNetView: View {
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.memoryApp(scheme)) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("网络", systemImage: "network")
+                    Label(L("Network", "网络"), systemImage: "network")
                         .font(.system(size: 13.5, weight: .semibold))
                     if let iface = host?.netInterface {
-                        let kind = host?.netType ?? "网络"
+                        let kind = host?.localizedNetType ?? L("Network", "网络")
                         Text("\(kind) · \(iface)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -226,31 +238,31 @@ struct StorageNetView: View {
                     Spacer()
                     if host?.netVpnActive == true {
                         SubtleStatusPill(
-                            text: "隧道活跃",
+                            text: L("VPN Active", "隧道活跃"),
                             tint: LoadTheme.memoryApp(scheme)
                         )
                     }
                 }
 
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ioTile("实时下行 ↓", MetricFormat.rate(host?.netInBps ?? 0), color: LoadTheme.memoryApp(scheme))
-                    ioTile("实时上行 ↑", MetricFormat.rate(host?.netOutBps ?? 0), color: LoadTheme.memoryCompressed(scheme))
+                    ioTile(L("Live Download ↓", "实时下行 ↓"), MetricFormat.rate(host?.netInBps ?? 0), color: LoadTheme.memoryApp(scheme))
+                    ioTile(L("Live Upload ↑", "实时上行 ↑"), MetricFormat.rate(host?.netOutBps ?? 0), color: LoadTheme.memoryCompressed(scheme))
                     ioTile(
-                        "近 \(store.ioWindow.label) 累计流量",
+                        L("Last \(store.ioWindow.label) Traffic", "近 \(store.ioWindow.label) 累计流量"),
                         "↓ \(MetricFormat.memory(tot.netInBytes)) · ↑ \(MetricFormat.memory(tot.netOutBytes))",
                         color: .secondary
                     )
                     ioTile(
-                        "开机累计流量",
+                        L("Since Boot Traffic", "开机累计流量"),
                         "↓ \(MetricFormat.memory(host?.netInTotalBytes ?? 0)) · ↑ \(MetricFormat.memory(host?.netOutTotalBytes ?? 0))",
                         color: .secondary
                     )
                 }
 
                 dualRateChart(
-                    title: "网络吞吐 · 近 \(store.ioWindow.label)",
-                    labelA: "下行",
-                    labelB: "上行",
+                    title: L("Network Throughput · Last \(store.ioWindow.label)", "网络吞吐 · 近 \(store.ioWindow.label)"),
+                    labelA: L("Down", "下行"),
+                    labelB: L("Up", "上行"),
                     seriesA: pts.map(\.netInBps),
                     seriesB: pts.map(\.netOutBps),
                     colorA: LoadTheme.memoryApp(scheme),
@@ -259,11 +271,11 @@ struct StorageNetView: View {
 
                 if !listening.isEmpty {
                     HStack {
-                        Text("本地监听 · \(listening.count) 个进程")
+                        Text(L("Local Listeners · \(listening.count) processes", "本地监听 · \(listening.count) 个进程"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("查看端口 ›") {
+                        Button(L("View Ports ›", "查看端口 ›")) {
                             store.selectSection(.energyDev)
                         }
                         .buttonStyle(.link)
@@ -316,7 +328,7 @@ struct StorageNetView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 Spacer()
-                Text("峰值 \(MetricFormat.rate(peakVal))")
+                Text(L("Peak \(MetricFormat.rate(peakVal))", "峰值 \(MetricFormat.rate(peakVal))"))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.tertiary)
             }

@@ -155,7 +155,7 @@ public final class WorkbenchStore {
             }
         } catch {
             self.daemonConnected = false
-            self.lastError = "未检测到运行中的后台采集服务"
+            self.lastError = L("Background collector daemon is not running", "未检测到运行中的后台采集服务")
             self.onLiveUpdate?()
         }
     }
@@ -491,44 +491,92 @@ public final class WorkbenchStore {
         guard let snap = liveSnapshot else {
             if let stats = dbStats, stats.hotRows + stats.minuteRows > 0 {
                 return (
-                    "后台服务未运行",
-                    "当前展示已记录的 \(stats.minuteRows) 分钟历史数据",
+                    L("Background Daemon Stopped", "后台服务未运行"),
+                    L(
+                        "Showing \(stats.minuteRows) minutes of recorded history",
+                        "当前展示已记录的 \(stats.minuteRows) 分钟历史数据"
+                    ),
                     true,
                     recentIncidents24h.first
                 )
             }
-            return ("后台采集尚未启动", "启动后即使关闭窗口也会以约 8 MB 内存静默记录", true, nil)
+            return (
+                L("Background Collector Not Running", "后台采集尚未启动"),
+                L(
+                    "Enable to silently record telemetry (~8 MB RAM) even when the window is closed",
+                    "启动后即使关闭窗口也会以约 8 MB 内存静默记录"
+                ),
+                true,
+                nil
+            )
         }
 
         let host = snap.host
         if host.thermalLevel >= 2 {
-            let top = snap.groups.first?.name ?? "高负载任务"
-            return ("系统温度偏高", "主要负载：\(top) · 整机功耗 \(host.powerWatts.map { String(format: "%.1f W", $0) } ?? "—")", true, recentIncidents24h.first)
+            let top = snap.groups.first?.name ?? L("Heavy load", "高负载任务")
+            let watts = host.powerWatts.map { String(format: "%.1f W", $0) } ?? "—"
+            return (
+                L("Elevated System Temperature", "系统温度偏高"),
+                L("Primary load: \(top) · Power \(watts)", "主要负载：\(top) · 整机功耗 \(watts)"),
+                true,
+                recentIncidents24h.first
+            )
         }
         if host.memPressure >= 2 {
             let topMem = snap.groups.max(by: { $0.memBytes < $1.memBytes })
-            return ("内存压力偏高（已用 \(Int(host.memUsedRatio * 100))%）", "最高占用：\(topMem?.name ?? "—") · Swap \(MetricFormat.memory(host.swapUsed))", true, recentIncidents24h.first)
+            let pct = Int(host.memUsedRatio * 100)
+            let name = topMem?.name ?? "—"
+            let swap = MetricFormat.memory(host.swapUsed)
+            return (
+                L("Elevated Memory Pressure (\(pct)% used)", "内存压力偏高（已用 \(pct)%）"),
+                L("Top app: \(name) · Swap \(swap)", "最高占用：\(name) · Swap \(swap)"),
+                true,
+                recentIncidents24h.first
+            )
         }
         if host.cpuTotal >= 75 {
             let top = snap.groups.first
-            return ("CPU 负载偏高（\(String(format: "%.0f%%", host.cpuTotal))）", "主要来自 \(top?.name ?? "后台进程")（30s 均值 \(String(format: "%.0f%%", top?.cpu30s ?? 0))）", true, recentIncidents24h.first)
+            let totalStr = String(format: "%.0f%%", host.cpuTotal)
+            let topName = top?.name ?? L("Background process", "后台进程")
+            let topCpu = String(format: "%.0f%%", top?.cpu30s ?? 0)
+            return (
+                L("High CPU Load (\(totalStr))", "CPU 负载偏高（\(totalStr)）"),
+                L("Driven by \(topName) (30s avg \(topCpu))", "主要来自 \(topName)（30s 均值 \(topCpu)）"),
+                true,
+                recentIncidents24h.first
+            )
         }
         if let latest = recentIncidents24h.first {
             let ago = MetricFormat.relativeAgo(fromUnix: latest.endTs)
-            return ("运行平稳 · \(ago)前曾有「\(latest.title)」", latest.summary, false, latest)
+            return (
+                L("Nominal · \(latest.localizedTitle) (\(ago))", "运行平稳 · \(ago)曾有「\(latest.localizedTitle)」"),
+                latest.localizedSummary,
+                false,
+                latest
+            )
         }
         if let leak = overviewGrowth1h.first(where: { $0.isSuspectLeak }) {
+            let delta = MetricFormat.signedMemory(leak.deltaBytes)
+            let ratio = Int(leak.growthRatio * 100)
             return (
-                "运行平稳 · 检测到内存持续增长",
-                "\(leak.name) 近 1 小时净增 \(MetricFormat.signedMemory(leak.deltaBytes))（持续度 \(Int(leak.growthRatio * 100))%）",
+                L("Nominal · Sustained Memory Growth", "运行平稳 · 检测到内存持续增长"),
+                L(
+                    "\(leak.name) grew \(delta) over 1h (\(ratio)% monotonic)",
+                    "\(leak.name) 近 1 小时净增 \(delta)（持续度 \(ratio)%）"
+                ),
                 false,
                 nil
             )
         }
-        let powerText = host.powerWatts.map { String(format: "功耗 %.1f W", $0) } ?? "功耗监测中"
+        let powerText = host.powerWatts.map {
+            L(String(format: "%.1f W", $0), String(format: "功耗 %.1f W", $0))
+        } ?? L("Measuring power", "功耗监测中")
         return (
-            "运行平稳",
-            "近 24 小时无异常 · \(powerText) · 监测 \(snap.coverage.totalProcesses) 个进程",
+            L("Running Smoothly", "运行平稳"),
+            L(
+                "No anomalies in 24h · \(powerText) · Tracking \(snap.coverage.totalProcesses) processes",
+                "近 24 小时无异常 · \(powerText) · 监测 \(snap.coverage.totalProcesses) 个进程"
+            ),
             false,
             nil
         )

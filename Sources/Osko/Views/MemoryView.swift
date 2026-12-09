@@ -39,13 +39,13 @@ struct MemoryView: View {
 
                 if let h = store.liveSnapshot?.host {
                     GlassMetricLens(
-                        label: "内存",
+                        label: L("Memory", "内存"),
                         value: "\(MetricFormat.memory(h.memUsed)) / \(MetricFormat.memory(h.memPhysical))",
                         dotColor: LoadTheme.memoryApp(scheme),
                         tint: LoadTheme.memoryApp(scheme)
                     )
                     GlassMetricLens(
-                        label: "压缩",
+                        label: L("Compressed", "压缩"),
                         value: MetricFormat.memory(h.memCompressed),
                         dotColor: LoadTheme.memoryCompressed(scheme)
                     )
@@ -68,15 +68,18 @@ struct MemoryView: View {
         return LiquidGlassPanel(padding: 16, tint: LoadTheme.memoryApp(scheme)) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("内存趋势（近 \(store.memoryWindow.label)）", systemImage: "chart.xyaxis.line")
+                    Label(
+                        L("Memory Trend · Last \(store.memoryWindow.label)", "内存趋势（近 \(store.memoryWindow.label)）"),
+                        systemImage: "chart.xyaxis.line"
+                    )
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     if let h = host {
                         HStack(spacing: 12) {
                             legendChip("App \(MetricFormat.memory(h.memApp))", LoadTheme.memoryApp(scheme))
-                            legendChip("联动 \(MetricFormat.memory(h.memWired))", LoadTheme.systemCPU(scheme))
-                            legendChip("压缩 \(MetricFormat.memory(h.memCompressed))", LoadTheme.memoryCompressed(scheme))
-                            legendChip("缓存 \(MetricFormat.memory(h.memCached))", Color.secondary.opacity(0.6))
+                            legendChip(L("Wired \(MetricFormat.memory(h.memWired))", "联动 \(MetricFormat.memory(h.memWired))"), LoadTheme.systemCPU(scheme))
+                            legendChip(L("Compressed \(MetricFormat.memory(h.memCompressed))", "压缩 \(MetricFormat.memory(h.memCompressed))"), LoadTheme.memoryCompressed(scheme))
+                            legendChip(L("Cached \(MetricFormat.memory(h.memCached))", "缓存 \(MetricFormat.memory(h.memCached))"), Color.secondary.opacity(0.6))
                         }
                     }
                 }
@@ -86,7 +89,7 @@ struct MemoryView: View {
                 }
 
                 if pts.count < 2 {
-                    Text("后台正在累积该窗口的内存历史曲线…")
+                    Text(L("Accumulating memory history for this window…", "后台正在累积该窗口的内存历史曲线…"))
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, minHeight: 110)
@@ -138,20 +141,26 @@ struct MemoryView: View {
         return WorkbenchCard(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("内存增长（近 \(store.memoryWindow.label)）", systemImage: "arrow.up.right.square")
+                    Label(
+                        L("Memory Growth · Last \(store.memoryWindow.label)", "内存增长（近 \(store.memoryWindow.label)）"),
+                        systemImage: "arrow.up.right.square"
+                    )
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
-                    Text("按净增量排序")
+                    Text(L("Sorted by net delta", "按净增量排序"))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
 
                 if rows.isEmpty {
                     VStack(spacing: 6) {
-                        Text("尚无足够样本计算该窗口的内存净变化")
+                        Text(L("Not enough samples yet to compute net memory delta", "尚无足够样本计算该窗口的内存净变化"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Text("后台采集持续运行数分钟后，将自动展示各应用起始/当前内存、净增量、单调增长率与迷你趋势线。")
+                        Text(L(
+                            "Once the daemon runs for a few minutes, Osko displays start/current memory, net delta, monotonicity ratio, and sparklines.",
+                            "后台采集持续运行数分钟后，将自动展示各应用起始/当前内存、净增量、单调增长率与迷你趋势线。"
+                        ))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                     }
@@ -159,11 +168,11 @@ struct MemoryView: View {
                     .padding(.vertical, 24)
                 } else {
                     HStack(spacing: 10) {
-                        Text("应用").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("起始 → 当前").frame(width: 140, alignment: .trailing)
-                        Text("净变化").frame(width: 118, alignment: .trailing)
-                        Text("趋势").frame(width: 72, alignment: .center)
-                        Text("单调率").frame(width: 90, alignment: .trailing)
+                        Text(L("App", "应用")).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(L("Start → Now", "起始 → 当前")).frame(width: 140, alignment: .trailing)
+                        Text(L("Net Delta", "净变化")).frame(width: 118, alignment: .trailing)
+                        Text(L("Trend", "趋势")).frame(width: 72, alignment: .center)
+                        Text(L("Monotonic", "单调率")).frame(width: 90, alignment: .trailing)
                     }
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
@@ -218,7 +227,7 @@ struct MemoryView: View {
 
                                     HStack(spacing: 4) {
                                         if entry.isSuspectLeak {
-                                            Text("持续上升")
+                                            Text(L("Climbing", "持续上升"))
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(LoadTheme.systemCPU(scheme))
                                                 .padding(.horizontal, 5)

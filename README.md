@@ -1,97 +1,105 @@
 # Osko
 
-面向 macOS 26+（Apple Silicon）的持续后台采集、硬件遥测与历史负载诊断工具。
+Persistent Apple Silicon telemetry, hardware vitals, and historical load diagnostics for **macOS 26+**.
 
-Osko 采用 **Rust 常驻后台服务 (`oskod`) + 三层 SQLite WAL 历史库 + macOS 原生 SwiftUI 客户端 (`Osko.app`) + 终端 CLI (`osko`)** 分离架构：
+Osko separates background collection from the UI using a **Rust resident daemon (`oskod`) + 3-tier SQLite WAL database + native SwiftUI macOS 26 Liquid Glass client (`Osko.app`) + CLI (`osko`)**:
 
-- **关掉窗口仍持续记录**：后台 LaunchAgent 仅占 **~8–16 MB 内存、<0.5% 稳态 CPU**，自动维护 25 分钟高频（5s）/ 48 小时分钟级 / 30 天小时级历史数据。
-- **macOS 26 原生 Liquid Glass 界面 + 菜单栏常驻微指标**：整窗桌面透光、批处理液态玻璃仪表盘、全 8 页悬浮玻璃 HUD 顶栏与原生悬浮 Inspector；顶部菜单栏常驻实时微指标（支持精简 / 全指标 / 温功 / 图标四种模式），点击展开液态玻璃微面板直达任意模块。
-- **Apple Silicon 硬件视图**：E/P 分簇每核负载、多核 GPU 三管线（整体占用 / 渲染 / 几何分块）与显存分配、免提权 AppleSMC 四区温度（CPU / GPU / SSD / 电池）与双风扇转速。
-- **同步四轨时间轴**：支持 `15m / 1h / 6h / 24h / 7d` 同步曲线（CPU / 内存与 Swap / 功耗与温度 / 磁盘与网络），拖动框选任意区间即刻查看该时段占用排行。
-- **磁盘、网络与电源统计**：SSD 容量与 SMART、开机及窗口累计读写与流量、实时整机功耗（W）与 DC 输入、电池健康与循环、高频唤醒排行，以及活跃本地服务与监听端口管理。
-- **自动异常记录与内存增长追踪**：后台记录 CPU 高负载、内存压力、Swap 增长、磁盘高负载与高频唤醒，点击即可跳转对应历史区间；自动统计窗口内存净增量。
+- **Continuous Recording When Closed**: The user-level LaunchAgent uses **~8–16 MB RAM and <0.5% idle CPU**, automatically maintaining 3 retention tiers: 25 minutes hot (5s), 48 hours minute-level (1m), and 30 days hourly (1h).
+- **Native macOS 26 Liquid Glass UI & Live Menu Bar**: Translucent desktop-refracting window chrome, batched `LiquidGlassPanel` telemetry cockpits, pinned floating glass HUD decks across all 8 views, native floating inspector, and an AppKit `NSStatusBar` live monitor (Compact / Full / Thermal / Icon modes) with an on-demand Liquid Glass popover.
+- **Bilingual (English & Simplified Chinese)**: Defaults to **English** with instant, no-restart switching to **Simplified Chinese (`简体中文`)** from the toolbar globe menu or **Settings**. The `osko` CLI defaults to English and accepts `--lang zh` (or `OSKO_LANG=zh`).
+- **Apple Silicon Hardware Depth**: Per-core E/P-cluster breakdown, multi-core GPU 3-pipeline utilization (Device / Renderer / Tiler) and VRAM allocation, unprivileged AppleSMC 4-zone thermals (CPU / GPU / SSD / Battery), and dual-fan RPM.
+- **Synchronized 4-Track Timeline**: Interactive `15m / 1h / 6h / 24h / 7d` curves (CPU, Memory & Swap, Power & Thermal, Disk & Network) with 120Hz hover crosshair and drag-to-brush attribution for any historical window.
+- **Storage, Network, Power & Local Dev Ports**: APFS SSD capacity & SMART, since-boot and windowed disk/network totals, live system wattage & DC-in power, battery health & cycles, high-wakeup ranking, and active local dev services / TCP listening ports.
+- **Automated Incident Detection & Memory Growth Tracking**: Hysteresis-guarded anomaly records (CPU spikes, memory pressure, swap surges, heavy disk I/O, thermal throttling, wakeup storms) with one-click timeline jump, plus monotonic net memory growth tracking to catch Electron/browser leaks early.
 
-## 安装
+## Installation
 
-### 方式一：下载安装包（推荐）
+### Option 1: Prebuilt DMG (Recommended)
 
-前往 [GitHub Releases](https://github.com/shanezchang/osko/releases) 下载最新版 `Osko-v*-arm64.dmg`：
-1. 打开 DMG，将 **Osko.app** 拖入 **Applications**。
-2. 首次启动可在「后台服务」页面一键启用常驻采集服务（`oskod` LaunchAgent，免 Root、开机自启）。
+Download the latest `Osko-v*-arm64.dmg` from [GitHub Releases](https://github.com/shanezchang/osko/releases):
 
-> 说明：当前版本为本地自签名构建；若首次打开遇到 macOS 拦截，可右键 `Osko.app` →「打开」，或在终端执行 `xattr -dr com.apple.quarantine /Applications/Osko.app`。
+1. Open the DMG and drag **Osko.app** into **Applications**.
+2. On first launch, open **Settings** and click **Install & Start Daemon** to register the unprivileged `oskod` LaunchAgent (auto-starts at login).
 
-### 方式二：从源码一键编译并安装
+> Note: Releases are ad-hoc signed locally. If Gatekeeper blocks first launch, right-click `Osko.app` → **Open**, or run `xattr -dr com.apple.quarantine /Applications/Osko.app`.
+
+### Option 2: Build & Install from Source
+
+Requires **macOS 26+** on **Apple Silicon**, **Xcode 26+ (Swift 6.2)**, and **Rust (stable)**.
 
 ```bash
 git clone https://github.com/shanezchang/osko.git
 cd osko
 
-# 一键编译 Release、安装 /Applications/Osko.app、配置后台服务并启动
+# Build release binaries, install /Applications/Osko.app, upgrade LaunchAgent, and launch
 ./scripts/install-app.sh
 ```
 
-也可以分步执行：
+Or run steps individually:
 
 ```bash
-./scripts/build-app.sh        # 仅编译并组装 .build/app/Osko.app
-./scripts/install-daemon.sh   # 仅安装/热升级后台 LaunchAgent 与 ~/.local/bin/osko
+./scripts/build-app.sh        # Build and assemble .build/app/Osko.app only
+./scripts/install-daemon.sh   # Install/upgrade LaunchAgent & ~/.local/bin/osko only
 ```
 
-## 终端 CLI
+## Command-Line Interface
 
-安装后台服务后，`osko` CLI 位于 `~/Library/Application Support/Osko/bin/osko`（若 `~/.local/bin` 存在会自动软链）：
+After installing the daemon, the `osko` CLI lives at `~/Library/Application Support/Osko/bin/osko` (and is automatically symlinked into `~/.local/bin/osko` if `~/.local/bin` exists):
 
 ```bash
-osko status                 # 后台服务与当前硬件、CPU、内存与功耗概况
-osko why                    # 近 24 小时异常记录、主要进程与内存增长
-osko top --by mem           # 实时 Top 15（支持 --by cpu|mem|wakeups）
-osko leaks --hours 6        # 近 6 小时内存净增长排行
-osko dev                    # 活跃本地服务、监听端口与工作目录
+osko status                 # Daemon health + live hardware, CPU, memory, and power overview
+osko why                    # Last 24h incidents, top consumers, and 1h memory growth
+osko top --by mem           # Live top 15 apps (--by cpu|mem|wakeups)
+osko leaks --hours 6        # Rank sustained net memory growth over the last 6 hours
+osko dev                    # Active local dev services, listening ports, and working directories
 ```
 
-所有命令均支持 `--json` 输出。
+Every subcommand supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=zh`) for Simplified Chinese output.
 
-## 打包与发版
+## Packaging & Releases
 
 ```bash
-# 本地生成 dist/Osko-v<version>-arm64.dmg、.zip 与 SHA256SUMS.txt
+# Build dist/Osko-v<version>-arm64.dmg, .zip, and SHA256SUMS.txt locally
 ./scripts/package-release.sh
 
-# 推送版本标签后，GitHub Actions 会自动构建并发布 Release 资产
-git tag v1.1.0 && git push origin v1.1.0
+# Pushing a v* tag triggers GitHub Actions (macos-26) to test, package, and publish a GitHub Release
+git tag v1.3.0 && git push origin v1.3.0
 ```
 
-## 目录结构
+## Project Layout
 
 ```text
 daemon/
-├── crates/osko-core/        # 三层 SQLite WAL schema、IPC 模型、异常检测
-├── crates/oskod/            # Rust + C FFI 常驻采集守护进程（Mach / IOKit / AppleSMC / libproc）
-└── crates/osko-cli/         # 原生命令行工具 `osko`
+├── crates/osko-core/        # 3-tier SQLite WAL schema, IPC protocol, incident detector
+├── crates/oskod/            # Rust + C FFI resident daemon (Mach / IOKit / AppleSMC / libproc)
+└── crates/osko-cli/         # Native CLI (`osko`)
 Sources/Osko/
-├── Data/                    # 只读 SQLite WAL 读取器、Unix Socket 客户端、LaunchAgent 管理
-├── UI/                      # 设计系统与 Fritsch-Carlson 单调样条图表组件
-└── Views/                   # NavigationSplitView 八大视图
+├── Data/                    # Read-only SQLite WAL reader, Unix socket client, LaunchAgent manager
+├── UI/                      # Liquid Glass design system, reactive localization, monotone splines
+└── Views/                   # NavigationSplitView 8-module workbench & AppKit menu bar controller
 scripts/
-├── build-app.sh             # 编译 Rust + SwiftUI Release 并组装自包含 Osko.app
-├── install-app.sh           # 编译、安装至 /Applications 并热升级后台服务
-├── package-release.sh       # 打包拖拽式 DMG、ZIP 与 SHA256SUMS.txt
-├── install-daemon.sh        # 安装并启动用户级 LaunchAgent
-└── uninstall-daemon.sh      # 停止并卸载 LaunchAgent（默认保留历史数据）
+├── build-app.sh             # Build Rust + SwiftUI release & assemble self-contained Osko.app
+├── install-app.sh           # Build, install to /Applications, and upgrade background daemon
+├── package-release.sh       # Package drag-to-Applications DMG, ZIP, and SHA256SUMS.txt
+├── install-daemon.sh        # Install and start user-level LaunchAgent
+└── uninstall-daemon.sh      # Stop and remove LaunchAgent (preserves history by default)
 .github/workflows/
-├── ci.yml                   # main 分支自动 clippy / cargo test / swift test
-└── release.yml              # v* 标签自动构建 DMG/ZIP 并发布 GitHub Release
+├── ci.yml                   # Automated clippy / cargo test / swift test on macos-26
+└── release.yml              # Automated DMG/ZIP build & GitHub Release publish on v* tags
 ```
 
-## 开发验证与卸载
+## Development & Uninstallation
 
 ```bash
-# 本地测试
-(cd daemon && cargo clippy --all-targets -- -D warnings && cargo nextest run)
+# Run Rust & Swift test suites
+(cd daemon && cargo clippy --all-targets -- -D warnings && cargo test)
 swift test
 
-# 卸载后台服务
-./scripts/uninstall-daemon.sh              # 停止自启，保留历史数据
-./scripts/uninstall-daemon.sh --purge-data # 同时删除 ~/Library/Application Support/Osko
+# Uninstall background daemon
+./scripts/uninstall-daemon.sh              # Stop LaunchAgent, keep telemetry history
+./scripts/uninstall-daemon.sh --purge-data # Also delete ~/Library/Application Support/Osko
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

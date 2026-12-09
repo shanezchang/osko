@@ -82,15 +82,15 @@ impl IncidentDetector {
                 .take(2)
                 .map(|(n, v)| format!("{n} {v:.0}%"))
                 .collect::<Vec<_>>()
-                .join("、");
+                .join(", ");
             emitted.push(IncidentRecord {
                 id: 0,
                 start_ts: ev.start_ts,
                 end_ts: ev.last_ts,
                 kind: "cpu_spike".into(),
                 severity: ev.severity,
-                title: format!("CPU 高负载 {:.0}%", ev.peak_value),
-                summary: format!("持续 {}s · {}", dur, top_desc),
+                title: format!("CPU Spike {:.0}%", ev.peak_value),
+                summary: format!("Sustained {}s · {}", dur, top_desc),
                 peak_value: ev.peak_value,
                 primary_app_key: ev.primary_key,
                 primary_app_name: ev.primary_name,
@@ -133,15 +133,15 @@ impl IncidentDetector {
                 .take(2)
                 .map(|(n, v)| format!("{n} {v:.1}G"))
                 .collect::<Vec<_>>()
-                .join("、");
+                .join(", ");
             emitted.push(IncidentRecord {
                 id: 0,
                 start_ts: ev.start_ts,
                 end_ts: ev.last_ts,
                 kind: "memory_pressure".into(),
                 severity: ev.severity,
-                title: format!("内存压力偏高（已用 {:.0}%）", ev.peak_value),
-                summary: format!("主要占用：{}", top_desc),
+                title: format!("Memory Pressure ({:.0}% used)", ev.peak_value),
+                summary: format!("Top consumers: {}", top_desc),
                 peak_value: ev.peak_value,
                 primary_app_key: ev.primary_key,
                 primary_app_name: ev.primary_name,
@@ -162,11 +162,11 @@ impl IncidentDetector {
                 end_ts: ts,
                 kind: "swap_surge".into(),
                 severity: if total_gb >= 4.0 { "critical".into() } else { "warning".into() },
-                title: format!("Swap 增长至 {:.1} GiB", total_gb),
+                title: format!("Swap Grew to {:.1} GiB", total_gb),
                 summary: format!(
-                    "5 分钟内新增 {:.0} MiB · 最大内存应用：{}",
+                    "+{:.0} MiB in 5m · Top app: {}",
                     delta_mb,
-                    top_mem.map(|g| g.name.as_str()).unwrap_or("未知")
+                    top_mem.map(|g| g.name.as_str()).unwrap_or("Unknown")
                 ),
                 peak_value: total_gb,
                 primary_app_key: top_mem.map(|g| g.key.clone()),
@@ -207,11 +207,11 @@ impl IncidentDetector {
                 end_ts: ev.last_ts,
                 kind: "disk_storm".into(),
                 severity: ev.severity,
-                title: format!("磁盘高负载 {:.0} MB/s", ev.peak_value),
+                title: format!("Heavy Disk I/O {:.0} MB/s", ev.peak_value),
                 summary: format!(
-                    "持续 {}s · 主要进程：{}",
+                    "Sustained {}s · Primary: {}",
                     (ev.last_ts - ev.start_ts).max(5),
-                    ev.primary_name.as_deref().unwrap_or("系统 I/O")
+                    ev.primary_name.as_deref().unwrap_or("System I/O")
                 ),
                 peak_value: ev.peak_value,
                 primary_app_key: ev.primary_key,
@@ -240,11 +240,11 @@ impl IncidentDetector {
                 end_ts: ev.last_ts,
                 kind: "thermal_throttle".into(),
                 severity: ev.severity,
-                title: "系统触发温控降频".into(),
+                title: "Thermal Throttling".into(),
                 summary: format!(
-                    "持续 {}s · 期间主要负载：{}",
+                    "Sustained {}s · Primary: {}",
                     (ev.last_ts - ev.start_ts).max(5),
-                    ev.primary_name.as_deref().unwrap_or("高负载任务")
+                    ev.primary_name.as_deref().unwrap_or("Heavy load")
                 ),
                 peak_value: ev.peak_value,
                 primary_app_key: ev.primary_key,
@@ -276,10 +276,10 @@ impl IncidentDetector {
                 end_ts: ev.last_ts,
                 kind: "wakeup_storm".into(),
                 severity: ev.severity,
-                title: format!("高频唤醒 {:.0}/s", ev.peak_value),
+                title: format!("High Wakeups {:.0}/s", ev.peak_value),
                 summary: format!(
-                    "{} 频繁唤醒 CPU 影响休眠与续航",
-                    ev.primary_name.as_deref().unwrap_or("未知应用")
+                    "{} frequently waking CPU",
+                    ev.primary_name.as_deref().unwrap_or("Unknown app")
                 ),
                 peak_value: ev.peak_value,
                 primary_app_key: ev.primary_key,
