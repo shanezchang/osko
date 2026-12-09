@@ -1,29 +1,157 @@
+<div align="center">
+
+<img src="docs/assets/logo.png" alt="Osko Logo" width="112" height="112" />
+
 # Osko
 
-Persistent Apple Silicon telemetry, hardware vitals, and historical load diagnostics for **macOS 26+**.
+**Persistent Apple Silicon telemetry, hardware vitals, and historical load diagnostics for macOS 26+.**
 
-Osko separates background collection from the UI using a **Rust resident daemon (`oskod`) + 3-tier SQLite WAL database + native SwiftUI macOS 26 Liquid Glass client (`Osko.app`) + CLI (`osko`)**:
+[![Release](https://img.shields.io/github/v/release/shanezchang/osko?style=flat-square&color=E04322&label=Release)](https://github.com/shanezchang/osko/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/shanezchang/osko/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/shanezchang/osko/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/macOS-26%2B%20Apple%20Silicon-1D1D1F?style=flat-square&logo=apple&logoColor=white)](https://github.com/shanezchang/osko/releases)
+[![Stack](https://img.shields.io/badge/Swift%206.2-Rust-2B6CB0?style=flat-square)](PRODUCT.md)
+[![License](https://img.shields.io/badge/License-MIT-2F855A?style=flat-square)](LICENSE)
 
-- **Continuous Recording When Closed**: The user-level LaunchAgent uses **~8–16 MB RAM and <0.5% idle CPU**, automatically maintaining 3 retention tiers: 25 minutes hot (5s), 48 hours minute-level (1m), and 30 days hourly (1h).
-- **Native macOS 26 Liquid Glass UI & Live Menu Bar**: Translucent desktop-refracting window chrome, batched `LiquidGlassPanel` telemetry cockpits, pinned floating glass HUD decks across all 8 views, native floating inspector, and an AppKit `NSStatusBar` live monitor (Compact / Full / Thermal / Icon modes) with an on-demand Liquid Glass popover.
-- **Bilingual (English & Simplified Chinese)**: Defaults to **English** with instant, no-restart switching to **Simplified Chinese (`简体中文`)** from the toolbar globe menu or **Settings**. The `osko` CLI defaults to English and accepts `--lang zh` (or `OSKO_LANG=zh`).
-- **Apple Silicon Hardware Depth**: Per-core E/P-cluster breakdown, multi-core GPU 3-pipeline utilization (Device / Renderer / Tiler) and VRAM allocation, unprivileged AppleSMC 4-zone thermals (CPU / GPU / SSD / Battery), and dual-fan RPM.
-- **Synchronized 4-Track Timeline**: Interactive `15m / 1h / 6h / 24h / 7d` curves (CPU, Memory & Swap, Power & Thermal, Disk & Network) with 120Hz hover crosshair and drag-to-brush attribution for any historical window.
-- **Storage, Network, Power & Local Dev Ports**: APFS SSD capacity & SMART, since-boot and windowed disk/network totals, live system wattage & DC-in power, battery health & cycles, high-wakeup ranking, and active local dev services / TCP listening ports.
-- **Automated Incident Detection & Memory Growth Tracking**: Hysteresis-guarded anomaly records (CPU spikes, memory pressure, swap surges, heavy disk I/O, thermal throttling, wakeup storms) with one-click timeline jump, plus monotonic net memory growth tracking to catch Electron/browser leaks early.
+<p>
+  <a href="#highlights">Highlights</a> &nbsp;·&nbsp;
+  <a href="#screenshots">Screenshots</a> &nbsp;·&nbsp;
+  <a href="#installation">Installation</a> &nbsp;·&nbsp;
+  <a href="#cli">CLI</a> &nbsp;·&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="PRODUCT.md">Design Doc</a>
+</p>
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/overview-light.webp" />
+  <img src="docs/assets/overview-light.webp" alt="Osko Overview — macOS 26 Liquid Glass Telemetry Workbench" width="100%" />
+</picture>
+
+<sub>Osko Overview running natively on macOS 26 Liquid Glass — adapts automatically to Light and Dark appearance.</sub>
+
+</div>
+
+<br />
+
+## Highlights
+
+Activity Monitor only shows what is happening *after* you open it. **Osko** separates lightweight background collection (`oskod`, a resident Rust daemon) from a native macOS 26 SwiftUI client so you can trace stutters, thermal spikes, memory leaks, and runaway processes hours or weeks after they occur.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>24/7 Background Recording</strong><br />
+      Unprivileged Rust LaunchAgent consuming <code>~8–16 MB</code> RAM and <code>&lt;0.5%</code> idle CPU. Automatically rolls up 3 SQLite WAL tiers: 5s hot (25m), 1m (48h), and 1h (30d).
+    </td>
+    <td width="50%" valign="top">
+      <strong>Native macOS 26 Liquid Glass</strong><br />
+      Built exclusively for macOS 26+ with real Metal refraction, batched <code>LiquidGlassPanel</code> cockpits, floating glass HUD decks, native <code>.inspector</code>, and 120Hz scrolling.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Apple Silicon Hardware Depth</strong><br />
+      Per-core E/P-cluster load, multi-core GPU 3-pipeline utilization (Device / Renderer / Tiler) and VRAM, unprivileged AppleSMC 4-zone thermals (CPU / GPU / SSD / Battery), and dual-fan RPM.
+    </td>
+    <td width="50%" valign="top">
+      <strong>4-Track Timeline &amp; Window Attribution</strong><br />
+      Synchronized <code>15m / 1h / 6h / 24h / 7d</code> monotone spline curves across CPU, Memory &amp; Swap, Power &amp; Thermal, and Disk &amp; Network. Drag any window to see per-app attribution.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Automated Incidents &amp; Leak Tracking</strong><br />
+      Hysteresis-guarded anomaly detector captures CPU spikes, memory pressure, swap surges, disk storms, thermal throttling, and wakeup storms—plus monotonic net memory growth rankings.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Bilingual (English &amp; Simplified Chinese)</strong><br />
+      Defaults to <strong>English</strong> with instant, no-restart switching to <strong>简体中文</strong> from the toolbar globe menu or Settings. The <code>osko</code> CLI also supports <code>--lang zh</code> and <code>--json</code>.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Screenshots
+
+### Synchronized 4-Track Timeline
+
+Hover across synchronized CPU, Memory & Swap, Power & Thermal, and Disk & Network curves at 120Hz, or drag across any spike to inspect exact per-app attribution for that time window.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/timeline-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/timeline-light.webp" />
+  <img src="docs/assets/timeline-light.webp" alt="Osko 4-Track Timeline with Brushed Window Attribution" width="100%" />
+</picture>
+
+<br />
+
+### Apple Silicon Cockpit — Per-Core E/P, GPU Pipelines & Thermals
+
+Inspect Efficiency and Performance cluster utilization per core, GPU Device / Renderer / Tiler breakdown with VRAM allocation, AppleSMC 4-zone temperatures, and dual-fan speeds without root privileges.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/silicon-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/silicon-light.webp" />
+  <img src="docs/assets/silicon-light.webp" alt="Osko Apple Silicon Per-Core, GPU, and Thermal Cockpit" width="100%" />
+</picture>
+
+<br />
+
+### Grouped Processes & Native macOS 26 Inspector
+
+Processes are grouped automatically by `.app` bundle and parent chain with active listening port badges. Select any group to reveal sub-processes, command-line role hints, and one-click Quit / Force Quit / Finder actions.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/processes-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/processes-light.webp" />
+  <img src="docs/assets/processes-light.webp" alt="Osko Grouped Processes and Native macOS 26 Inspector" width="100%" />
+</picture>
+
+<br />
+
+### Resident Menu Bar Live Monitor
+
+<table>
+  <tr>
+    <td width="340" align="center" valign="middle">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/menubar-dark.webp" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/menubar-light.webp" />
+        <img src="docs/assets/menubar-light.webp" alt="Osko Menu Bar Liquid Glass Popover" width="310" />
+      </picture>
+    </td>
+    <td valign="middle">
+      <strong>Always-on vitals, zero idle GPU footprint.</strong>
+      <br /><br />
+      <ul>
+        <li>Built on pure AppKit <code>NSStatusBar</code> + on-demand <code>NSPopover</code> — releases its SwiftUI/Metal hosting view whenever closed.</li>
+        <li>Four menu bar styles: <strong>Compact</strong> (<code>CPU · Temp</code>), <strong>Full</strong> (<code>CPU · Temp · Watts</code>), <strong>Thermal</strong> (<code>Temp · Watts</code>), and <strong>Icon</strong>.</li>
+        <li>Click any metric tile, recent incident, or top process to jump straight into the corresponding module in the main window.</li>
+        <li>Close the main window anytime while keeping menu bar telemetry and background recording running silently.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
 
 ## Installation
 
-### Option 1: Prebuilt DMG (Recommended)
+### Download Prebuilt DMG (Recommended)
 
-Download the latest `Osko-v*-arm64.dmg` from [GitHub Releases](https://github.com/shanezchang/osko/releases):
+1. Download the latest **`Osko-v*-arm64.dmg`** from [**GitHub Releases**](https://github.com/shanezchang/osko/releases/latest).
+2. Open the DMG and drag **Osko.app** into **Applications**.
+3. Open **Osko**, navigate to **Settings**, and click **Install & Start Daemon** to register the user-level `oskod` LaunchAgent (no root required, auto-starts at login).
 
-1. Open the DMG and drag **Osko.app** into **Applications**.
-2. On first launch, open **Settings** and click **Install & Start Daemon** to register the unprivileged `oskod` LaunchAgent (auto-starts at login).
+> **Note on ad-hoc signing:** Prebuilt releases are locally ad-hoc signed. If macOS Gatekeeper warns on first launch, right-click `Osko.app` → **Open**, or run:
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Osko.app
+> ```
 
-> Note: Releases are ad-hoc signed locally. If Gatekeeper blocks first launch, right-click `Osko.app` → **Open**, or run `xattr -dr com.apple.quarantine /Applications/Osko.app`.
-
-### Option 2: Build & Install from Source
+### Build from Source
 
 Requires **macOS 26+** on **Apple Silicon**, **Xcode 26+ (Swift 6.2)**, and **Rust (stable)**.
 
@@ -35,38 +163,68 @@ cd osko
 ./scripts/install-app.sh
 ```
 
-Or run steps individually:
+Or run build steps individually:
 
 ```bash
-./scripts/build-app.sh        # Build and assemble .build/app/Osko.app only
+./scripts/build-app.sh        # Assemble signed .build/app/Osko.app only
 ./scripts/install-daemon.sh   # Install/upgrade LaunchAgent & ~/.local/bin/osko only
 ```
 
-## Command-Line Interface
+---
 
-After installing the daemon, the `osko` CLI lives at `~/Library/Application Support/Osko/bin/osko` (and is automatically symlinked into `~/.local/bin/osko` if `~/.local/bin` exists):
+## CLI
+
+Once the daemon is installed, the native `osko` CLI is available at `~/Library/Application Support/Osko/bin/osko` (and automatically symlinked to `~/.local/bin/osko` when `~/.local/bin` exists).
 
 ```bash
-osko status                 # Daemon health + live hardware, CPU, memory, and power overview
+osko status                 # Daemon health, hardware vitals, CPU, memory, GPU, power & I/O
 osko why                    # Last 24h incidents, top consumers, and 1h memory growth
-osko top --by mem           # Live top 15 apps (--by cpu|mem|wakeups)
+osko top --by mem           # Live top 15 app groups (--by cpu|mem|wakeups)
 osko leaks --hours 6        # Rank sustained net memory growth over the last 6 hours
-osko dev                    # Active local dev services, listening ports, and working directories
+osko dev                    # Active local dev services, listening ports & working directories
 ```
 
 Every subcommand supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=zh`) for Simplified Chinese output.
 
-## Packaging & Releases
+<details>
+<summary>Sample <code>osko status</code> output</summary>
 
-```bash
-# Build dist/Osko-v<version>-arm64.dmg, .zip, and SHA256SUMS.txt locally
-./scripts/package-release.sh
-
-# Pushing a v* tag triggers GitHub Actions (macos-26) to test, package, and publish a GitHub Release
-git tag v1.3.0 && git push origin v1.3.0
+```text
+Apple M1 Max (MacBookPro18,2 · 10-core CPU 2E+8P · 32-core GPU · 64.00 GiB · macOS 26.2)
+oskod v1.3.0 (PID 1284, uptime 4d 1h, self CPU 0.2%, mem 9.4 MiB)
+Database: ~/Library/Application Support/Osko/telemetry.sqlite (4.8 MiB) · hot 300 / min 2880 / hour 168 / incidents 12
+──────────────────────────────────────────────────────────────────────
+CPU:     42.1% (User 33.1% · Sys 9.0%)  Load 4.82 / 5.14 / 4.38  Temp 66.8°C
+Memory: 36.40 GiB / 64.00 GiB (App 25.80 GiB · Wired 5.40 GiB · Comp 5.20 GiB)  Swap 256.0 MiB
+GPU:    38% (Temp 59.4°C)  Fans: Left Fan 1680 RPM / Right Fan 1810 RPM
+Power:  31.4 W (140W Adapter)  Battery: 100% (Health 91.2% · 128 cycles)
+Disk:   1.94 TiB / 4.00 TiB (2.06 TiB free · SSD 36.2°C)  Live R 17.5 MB/s W 6.9 MB/s
+Net:    en0 (192.168.1.42)  Live ↓2.7 MB/s ↑410 KB/s  Since Boot ↓14.80 GiB ↑3.90 GiB
+Procs:  614 tracked (482 native · 132 ps fallback · 41.2 ms)
 ```
 
-## Project Layout
+</details>
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    K["macOS Kernel & Sensors\nMach · IOKit · AppleSMC · libproc"] --> D["oskod\nRust + C FFI LaunchAgent\n~9 MB RAM · <0.5% CPU"]
+    D -->|3-tier WAL rollups| DB[("telemetry.sqlite\nhot 5s · min 1m · hour 1h\n+ incidents 14d")]
+    D -->|Live snapshots| SOCK(["Unix Socket\noskod.sock"])
+    DB -->|Read-only| APP["Osko.app\nmacOS 26 SwiftUI Liquid Glass\n+ AppKit NSStatusBar"]
+    SOCK --> APP
+    DB -->|Read-only| CLI["osko CLI\nstatus · why · top · leaks · dev"]
+    SOCK --> CLI
+```
+
+See [PRODUCT.md](PRODUCT.md) for the full design specification, retention tiers, and module breakdown.
+
+---
+
+## Project Layout & Development
 
 ```text
 daemon/
@@ -76,30 +234,30 @@ daemon/
 Sources/Osko/
 ├── Data/                    # Read-only SQLite WAL reader, Unix socket client, LaunchAgent manager
 ├── UI/                      # Liquid Glass design system, reactive localization, monotone splines
-└── Views/                   # NavigationSplitView 8-module workbench & AppKit menu bar controller
+└── Views/                   # 8-module NavigationSplitView workbench & AppKit status bar controller
 scripts/
-├── build-app.sh             # Build Rust + SwiftUI release & assemble self-contained Osko.app
-├── install-app.sh           # Build, install to /Applications, and upgrade background daemon
-├── package-release.sh       # Package drag-to-Applications DMG, ZIP, and SHA256SUMS.txt
+├── build-app.sh             # Build release Rust + SwiftUI & assemble self-contained Osko.app
+├── install-app.sh           # Build, install to /Applications & hot-upgrade daemon
+├── package-release.sh       # Package drag-to-Applications DMG, ZIP & SHA256SUMS.txt
 ├── install-daemon.sh        # Install and start user-level LaunchAgent
-└── uninstall-daemon.sh      # Stop and remove LaunchAgent (preserves history by default)
-.github/workflows/
-├── ci.yml                   # Automated clippy / cargo test / swift test on macos-26
-└── release.yml              # Automated DMG/ZIP build & GitHub Release publish on v* tags
+└── uninstall-daemon.sh      # Stop and remove LaunchAgent (preserves SQLite history by default)
 ```
-
-## Development & Uninstallation
 
 ```bash
 # Run Rust & Swift test suites
 (cd daemon && cargo clippy --all-targets -- -D warnings && cargo test)
 swift test
 
+# Build local release artifacts (DMG, ZIP, SHA256SUMS.txt)
+./scripts/package-release.sh
+
 # Uninstall background daemon
 ./scripts/uninstall-daemon.sh              # Stop LaunchAgent, keep telemetry history
 ./scripts/uninstall-daemon.sh --purge-data # Also delete ~/Library/Application Support/Osko
 ```
 
+---
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Released under the [MIT License](LICENSE).
