@@ -1,5 +1,5 @@
 use crate::ffi::{self, RawCoreTicks, RawHostInfo, RawProcEntry, RawVitals};
-pub use crate::rollup::{CollectorResult, MinuteAccumulator, select_top_groups_for_persistence};
+use crate::rollup::CollectorResult;
 use osko_core::models::{
     AppGroup, CoreLoad, CoverageInfo, DevService, FanInfo, HardwareProfile, HostTelemetry,
     ProcessItem,

@@ -6,13 +6,15 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-ctrlc.workspace = true
 osko-core = { path = "../osko-core" }
 serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(not(unix))'.dependencies]
+ctrlc.workspace = true
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1.2"
