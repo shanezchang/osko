@@ -315,18 +315,26 @@ async fn start_daemon() -> Result<String, String> {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let bin = paths::install_root_dir().join("bin").join("oskod.exe");
-            if !bin.is_file() {
-                return Err(format!(
-                    "oskod.exe not found at {}. Run scripts/windows/install-daemon.ps1 first.",
-                    bin.display()
-                ));
+            let mut candidates = Vec::new();
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                candidates.push(dir.join("bin").join("oskod.exe"));
+                candidates.push(dir.join("oskod.exe"));
             }
+            candidates.push(paths::install_root_dir().join("bin").join("oskod.exe"));
+
+            let Some(bin) = candidates.into_iter().find(|p| p.is_file()) else {
+                return Err(format!(
+                    "oskod.exe not found next to app or at {}. Run install-daemon.ps1 first.",
+                    paths::install_root_dir().join("bin").join("oskod.exe").display()
+                ));
+            };
             Command::new(&bin)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| e.to_string())?;
-            Ok("Started oskod".into())
+            Ok(format!("Started oskod ({})", bin.display()))
         }
         #[cfg(not(target_os = "windows"))]
         {

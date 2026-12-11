@@ -175,7 +175,10 @@ Or run build steps individually:
 
 ### Windows 11 (Cross-Platform Support)
 
-Osko also supports **Windows 10/11 (x64)** via a native Rust daemon (`oskod.exe`, unprivileged PDH RAPL + NVIDIA NVML + Win32 TCP/process telemetry), permanent non-expiring hourly/daily energy storage, the `osko` CLI, and a **Tauri v2** desktop workbench (`desktop/`):
+Osko also supports **Windows 10/11 (x64)** via a native Rust daemon (`oskod.exe`, unprivileged PDH RAPL + NVIDIA NVML + Win32 TCP/process telemetry), permanent non-expiring hourly/daily energy storage, the `osko` CLI, and a **Tauri v2** desktop workbench (`desktop/`).
+
+- **Prebuilt Releases**: Download **`Osko-v*-windows-x64-setup.exe`** (NSIS installer with bundled daemon/CLI) or **`Osko-v*-windows-x64-portable.zip`** (unzip and run `setup-daemon.ps1` + `Osko.exe`) from [**GitHub Releases**](https://github.com/shanezchang/osko/releases/latest).
+- **Build from Source**:
 
 ```powershell
 # Install & start 24/7 user-level scheduled task (no admin required) + CLI
@@ -183,6 +186,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install-da
 
 # Build & install the Tauri v2 Windows desktop app (Start Menu shortcut + tray)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install-app.ps1 -Launch
+
+# Package local portable ZIP (or full NSIS setup.exe when MSVC/NSIS is installed)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\package-release.ps1 -PortableOnly
 ```
 
 ---
