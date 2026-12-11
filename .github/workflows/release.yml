@@ -159,11 +159,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.build-macos.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release ${RELEASE_TAG} already exists; skipping overwrite."
           else
             gh release create "$RELEASE_TAG" \
+              --repo "$REPO" \
               dist-all/Osko-* \
               dist-all/SHA256SUMS.txt \
               --title "Osko ${RELEASE_TAG}" \
