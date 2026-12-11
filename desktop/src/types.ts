@@ -288,3 +288,39 @@ export interface TimelineBundle {
   from_ts: number;
   to_ts: number;
 }
+
+export interface DailyEnergyRow {
+  day: string;
+  day_ts: number;
+  active_secs: number;
+  energy_wh: number;
+  power_avg_w?: number | null;
+  power_peak_w?: number | null;
+  cpu_avg: number;
+  gpu_avg?: number | null;
+  disk_bytes: number;
+  net_bytes: number;
+}
+
+export interface MonthlyEnergyRow {
+  month: string;
+  active_secs: number;
+  energy_wh: number;
+  power_peak_w?: number | null;
+  days: number;
+}
+
+export interface EnergyLedger {
+  today_wh: number;
+  today_active_secs: number;
+  month_wh: number;
+  month_active_secs: number;
+  year_wh: number;
+  year_active_secs: number;
+  all_time_wh: number;
+  all_time_active_secs: number;
+  peak_power_watts?: number | null;
+  first_record_ts?: number | null;
+  daily: DailyEnergyRow[];
+  monthly: MonthlyEnergyRow[];
+}

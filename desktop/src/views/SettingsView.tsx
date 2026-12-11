@@ -137,8 +137,15 @@ export const SettingsView: React.FC<Props> = ({
                 {d.hot_rows} / {d.minute_rows} / {d.hour_rows}
               </div>
             </div>
-            <div className="col-span-2 lg:col-span-4 text-[11px] break-all" style={{ color: 'var(--ink-muted)' }}>
-              DB: {d.db_path}
+            <div className="col-span-2 lg:col-span-4 text-[11px] break-all space-y-0.5" style={{ color: 'var(--ink-muted)' }}>
+              <div>DB: {d.db_path}</div>
+              <div>
+                {t(
+                  lang,
+                  'Retention: 5s hot (25m) · 1m minute (48h) · 1h hour / daily ledger / incidents (Permanent, never pruned)',
+                  '保留策略：5 秒高频 (25m) · 1 分钟明细 (48h) · 1 小时历史 / 每日电量账单 / 异常记录（永久保存，永不过期）'
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -158,6 +165,7 @@ export const SettingsView: React.FC<Props> = ({
           className="text-xs font-mono-num p-3 rounded overflow-x-auto leading-relaxed"
           style={{ backgroundColor: 'var(--code-ground)', color: 'var(--code-ink)' }}
         >{`osko status --lang zh      # 实时硬件、功耗与开机累计电量
+osko energy --lang zh      # 永久日/月/年累计耗电与电费账单
 osko top --by mem          # 当前内存占用前 15 应用分组
 osko leaks --hours 6       # 近 6 小时持续内存增长排行
 osko dev --lang zh         # 本地开发服务与 TCP 监听端口

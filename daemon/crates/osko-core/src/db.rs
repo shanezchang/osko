@@ -1,6 +1,6 @@
 use crate::models::{
-    AppGroup, HostTelemetry, IncidentRecord, MemoryGrowthEntry, RangeAppSummary, TimelinePoint,
-    WindowTotals,
+    AppGroup, DailyEnergyRow, EnergyLedger, HostTelemetry, IncidentRecord, MemoryGrowthEntry,
+    MonthlyEnergyRow, RangeAppSummary, TimelinePoint, WindowTotals,
 };
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, params};
@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub const HOT_RETENTION_SECS: i64 = 25 * 60; // 25 min of 5s samples
 pub const MINUTE_RETENTION_SECS: i64 = 48 * 3600; // 48 hours of 1m samples
-pub const HOUR_RETENTION_SECS: i64 = 30 * 86_400; // 30 days of 1h samples
-pub const INCIDENT_RETENTION_SECS: i64 = 14 * 86_400; // 14 days of incidents
+// Hour, daily, and incident tiers are retained permanently (never pruned).
 
 pub struct TelemetryDb {
     conn: Connection,
@@ -292,6 +291,19 @@ impl TelemetryDb {
                 details_json TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_incidents_start ON incidents(start_ts DESC);
+
+            CREATE TABLE IF NOT EXISTS system_daily (
+                day TEXT PRIMARY KEY,
+                day_ts INTEGER NOT NULL,
+                active_secs INTEGER NOT NULL,
+                energy_wh REAL NOT NULL,
+                power_avg_w REAL,
+                power_peak_w REAL,
+                cpu_avg REAL NOT NULL,
+                gpu_avg REAL,
+                disk_bytes INTEGER NOT NULL,
+                net_bytes INTEGER NOT NULL
+            );
             ",
         )?;
         // Non-destructive v1.1 schema migrations for pre-v1.1 SQLite databases.
@@ -644,7 +656,38 @@ impl TelemetryDb {
         for h in &missing_hours {
             self.rollup_hour(*h)?;
         }
+        let _ = self.rollup_daily();
         Ok(missing_hours.len())
+    }
+
+    /// Materializes permanent daily energy & usage summaries from permanent `system_hour` rows.
+    pub fn rollup_daily(&mut self) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO system_daily (
+                day, day_ts, active_secs, energy_wh, power_avg_w, power_peak_w,
+                cpu_avg, gpu_avg, disk_bytes, net_bytes
+             )
+             SELECT
+                date(ts, 'unixepoch', 'localtime') AS day,
+                MIN(ts) AS day_ts,
+                SUM(minutes * 60) AS active_secs,
+                COALESCE(SUM(CASE WHEN power_watts IS NOT NULL THEN power_watts * (minutes / 60.0) ELSE 0.0 END), 0.0) AS energy_wh,
+                CASE
+                    WHEN SUM(CASE WHEN power_watts IS NOT NULL THEN minutes ELSE 0 END) > 0
+                    THEN SUM(CASE WHEN power_watts IS NOT NULL THEN power_watts * minutes ELSE 0.0 END)
+                         / SUM(CASE WHEN power_watts IS NOT NULL THEN minutes ELSE 0 END)
+                    ELSE NULL
+                END AS power_avg_w,
+                MAX(power_watts) AS power_peak_w,
+                COALESCE(SUM(cpu_avg * minutes) / NULLIF(SUM(minutes), 0), 0.0) AS cpu_avg,
+                AVG(gpu_pct) AS gpu_avg,
+                CAST(COALESCE(SUM((disk_read_bps + disk_write_bps) * minutes * 60.0), 0.0) AS INTEGER) AS disk_bytes,
+                CAST(COALESCE(SUM((net_in_bps + net_out_bps) * minutes * 60.0), 0.0) AS INTEGER) AS net_bytes
+             FROM system_hour
+             GROUP BY date(ts, 'unixepoch', 'localtime')",
+            [],
+        )?;
+        Ok(())
     }
 
     pub fn insert_incident(&mut self, inc: &IncidentRecord) -> Result<i64> {
@@ -689,14 +732,16 @@ impl TelemetryDb {
     }
 
     pub fn prune(&mut self, now_ts: i64) -> Result<()> {
+        // Ensure all completed hours are permanently archived before pruning minute rows.
+        let current_hour = (now_ts / 3600) * 3600;
+        let _ = self.rollup_pending_hours(current_hour);
+
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM system_hot WHERE ts < ?1", params![now_ts - HOT_RETENTION_SECS])?;
         tx.execute("DELETE FROM app_hot WHERE ts < ?1", params![now_ts - HOT_RETENTION_SECS])?;
         tx.execute("DELETE FROM system_minute WHERE ts < ?1", params![now_ts - MINUTE_RETENTION_SECS])?;
         tx.execute("DELETE FROM app_minute WHERE ts < ?1", params![now_ts - MINUTE_RETENTION_SECS])?;
-        tx.execute("DELETE FROM system_hour WHERE ts < ?1", params![now_ts - HOUR_RETENTION_SECS])?;
-        tx.execute("DELETE FROM app_hour WHERE ts < ?1", params![now_ts - HOUR_RETENTION_SECS])?;
-        tx.execute("DELETE FROM incidents WHERE end_ts < ?1", params![now_ts - INCIDENT_RETENTION_SECS])?;
+        // Permanent retention: `system_hour`, `app_hour`, `system_daily`, and `incidents` never expire.
         tx.execute(
             "DELETE FROM apps
              WHERE app_id NOT IN (
@@ -1178,5 +1223,165 @@ impl TelemetryDb {
             })
         })?;
         Ok(totals)
+    }
+
+    /// Queries the permanent, non-expiring energy ledger across all recorded history
+    /// (seamless union of permanent `system_hour` + unrolled `system_minute` + unrolled `system_hot`).
+    pub fn query_energy_ledger(&self, recent_days: usize, now_ts: i64) -> Result<EnergyLedger> {
+        let (today_str, month_str, year_str): (String, String, String) = self.conn.query_row(
+            "SELECT date(?1, 'unixepoch', 'localtime'),
+                    strftime('%Y-%m', ?1, 'unixepoch', 'localtime'),
+                    strftime('%Y', ?1, 'unixepoch', 'localtime')",
+            params![now_ts],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+
+        let sql = "
+            WITH combined AS (
+                SELECT
+                    ts,
+                    minutes * 60.0 AS secs,
+                    power_watts,
+                    cpu_avg AS cpu_val,
+                    gpu_pct,
+                    (disk_read_bps + disk_write_bps) * minutes * 60.0 AS disk_b,
+                    (net_in_bps + net_out_bps) * minutes * 60.0 AS net_b
+                FROM system_hour
+                UNION ALL
+                SELECT
+                    m.ts,
+                    60.0 AS secs,
+                    m.power_watts,
+                    m.cpu_avg AS cpu_val,
+                    m.gpu_pct,
+                    (m.disk_read_bps + m.disk_write_bps) * 60.0 AS disk_b,
+                    (m.net_in_bps + m.net_out_bps) * 60.0 AS net_b
+                FROM system_minute m
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM system_hour h WHERE h.ts = (m.ts / 3600) * 3600
+                )
+                UNION ALL
+                SELECT
+                    s.ts,
+                    5.0 AS secs,
+                    s.power_watts,
+                    s.cpu_total AS cpu_val,
+                    s.gpu_pct,
+                    (s.disk_read_bps + s.disk_write_bps) * 5.0 AS disk_b,
+                    (s.net_in_bps + s.net_out_bps) * 5.0 AS net_b
+                FROM system_hot s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM system_minute m WHERE m.ts = (s.ts / 60) * 60
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM system_hour h WHERE h.ts = (s.ts / 3600) * 3600
+                )
+            )
+            SELECT
+                date(ts, 'unixepoch', 'localtime') AS day,
+                MIN(ts) AS day_ts,
+                CAST(SUM(secs) AS INTEGER) AS active_secs,
+                COALESCE(SUM(CASE WHEN power_watts IS NOT NULL THEN power_watts * secs / 3600.0 ELSE 0.0 END), 0.0) AS energy_wh,
+                CASE
+                    WHEN SUM(CASE WHEN power_watts IS NOT NULL THEN secs ELSE 0.0 END) > 0
+                    THEN SUM(CASE WHEN power_watts IS NOT NULL THEN power_watts * secs ELSE 0.0 END)
+                         / SUM(CASE WHEN power_watts IS NOT NULL THEN secs ELSE 0.0 END)
+                    ELSE NULL
+                END AS power_avg_w,
+                MAX(power_watts) AS power_peak_w,
+                COALESCE(SUM(cpu_val * secs) / NULLIF(SUM(secs), 0.0), 0.0) AS cpu_avg,
+                CASE
+                    WHEN SUM(CASE WHEN gpu_pct IS NOT NULL THEN secs ELSE 0.0 END) > 0
+                    THEN SUM(CASE WHEN gpu_pct IS NOT NULL THEN gpu_pct * secs ELSE 0.0 END)
+                         / SUM(CASE WHEN gpu_pct IS NOT NULL THEN secs ELSE 0.0 END)
+                    ELSE NULL
+                END AS gpu_avg,
+                CAST(COALESCE(SUM(disk_b), 0.0) AS INTEGER) AS disk_bytes,
+                CAST(COALESCE(SUM(net_b), 0.0) AS INTEGER) AS net_bytes
+            FROM combined
+            GROUP BY date(ts, 'unixepoch', 'localtime')
+            ORDER BY day ASC
+        ";
+
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DailyEnergyRow {
+                day: r.get(0)?,
+                day_ts: r.get(1)?,
+                active_secs: r.get::<_, i64>(2)?.max(0) as u64,
+                energy_wh: r.get::<_, f64>(3)?.max(0.0),
+                power_avg_w: r.get(4)?,
+                power_peak_w: r.get(5)?,
+                cpu_avg: r.get::<_, f64>(6)?.max(0.0),
+                gpu_avg: r.get(7)?,
+                disk_bytes: r.get::<_, i64>(8)?.max(0) as u64,
+                net_bytes: r.get::<_, i64>(9)?.max(0) as u64,
+            })
+        })?;
+
+        let mut all_days = Vec::new();
+        for row in rows {
+            all_days.push(row?);
+        }
+
+        let mut ledger = EnergyLedger::default();
+        let mut month_map: std::collections::BTreeMap<String, MonthlyEnergyRow> =
+            std::collections::BTreeMap::new();
+
+        for d in &all_days {
+            ledger.all_time_wh += d.energy_wh;
+            ledger.all_time_active_secs = ledger.all_time_active_secs.saturating_add(d.active_secs);
+            if ledger.first_record_ts.is_none() {
+                ledger.first_record_ts = Some(d.day_ts);
+            }
+            if let Some(pk) = d.power_peak_w {
+                ledger.peak_power_watts = Some(
+                    ledger
+                        .peak_power_watts
+                        .map_or(pk, |prev| prev.max(pk)),
+                );
+            }
+            if d.day == today_str {
+                ledger.today_wh += d.energy_wh;
+                ledger.today_active_secs = ledger.today_active_secs.saturating_add(d.active_secs);
+            }
+            if d.day.starts_with(&month_str) {
+                ledger.month_wh += d.energy_wh;
+                ledger.month_active_secs = ledger.month_active_secs.saturating_add(d.active_secs);
+            }
+            if d.day.starts_with(&year_str) {
+                ledger.year_wh += d.energy_wh;
+                ledger.year_active_secs = ledger.year_active_secs.saturating_add(d.active_secs);
+            }
+
+            let m_key = if d.day.len() >= 7 {
+                d.day[..7].to_string()
+            } else {
+                d.day.clone()
+            };
+            let entry = month_map.entry(m_key.clone()).or_insert_with(|| MonthlyEnergyRow {
+                month: m_key,
+                active_secs: 0,
+                energy_wh: 0.0,
+                power_peak_w: None,
+                days: 0,
+            });
+            entry.active_secs = entry.active_secs.saturating_add(d.active_secs);
+            entry.energy_wh += d.energy_wh;
+            entry.days += 1;
+            if let Some(pk) = d.power_peak_w {
+                entry.power_peak_w = Some(entry.power_peak_w.map_or(pk, |prev| prev.max(pk)));
+            }
+        }
+
+        let keep = recent_days.clamp(1, 3650);
+        if all_days.len() > keep {
+            ledger.daily = all_days.split_off(all_days.len() - keep);
+        } else {
+            ledger.daily = all_days;
+        }
+        ledger.monthly = month_map.into_values().collect();
+
+        Ok(ledger)
     }
 }

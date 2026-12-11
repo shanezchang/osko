@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $desktopDir = Join-Path $repoRoot 'desktop'
 $tauriDir = Join-Path $desktopDir 'src-tauri'
-$binDir = Join-Path $env:LOCALAPPDATA 'Osko\bin'
+$appDir = Join-Path $env:LOCALAPPDATA 'Osko\app'
 
 if (-not $SkipBuild) {
     Write-Host "[osko] Building desktop frontend..." -ForegroundColor Cyan
@@ -39,14 +39,14 @@ if (-not (Test-Path $exeSrc)) {
     throw "Built binary not found: $exeSrc"
 }
 
-Get-Process -Name 'Osko' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
+Get-Process -Name 'Osko','OskoApp' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 400
 
-New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-$exeDst = Join-Path $binDir 'Osko.exe'
+New-Item -ItemType Directory -Force -Path $appDir | Out-Null
+$exeDst = Join-Path $appDir 'OskoApp.exe'
 Copy-Item -Path $exeSrc -Destination $exeDst -Force
 if (Test-Path $dllSrc) {
-    Copy-Item -Path $dllSrc -Destination (Join-Path $binDir 'WebView2Loader.dll') -Force
+    Copy-Item -Path $dllSrc -Destination (Join-Path $appDir 'WebView2Loader.dll') -Force
 }
 
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
@@ -54,12 +54,12 @@ $shortcutPath = Join-Path $startMenu 'Osko.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $sc = $shell.CreateShortcut($shortcutPath)
 $sc.TargetPath = $exeDst
-$sc.WorkingDirectory = $binDir
+$sc.WorkingDirectory = $appDir
 $sc.IconLocation = "$exeDst,0"
 $sc.Description = 'Osko — Hardware & Power Telemetry Workbench'
 $sc.Save()
 
-Write-Host "[osko] Installed Osko.exe to $exeDst" -ForegroundColor Green
+Write-Host "[osko] Installed OskoApp.exe to $exeDst" -ForegroundColor Green
 Write-Host "[osko] Created Start Menu shortcut: $shortcutPath" -ForegroundColor Green
 
 if ($Launch) {

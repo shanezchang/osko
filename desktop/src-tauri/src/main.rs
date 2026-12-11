@@ -3,8 +3,8 @@
 use osko_core::db::TelemetryDb;
 use osko_core::ipc;
 use osko_core::models::{
-    IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot, MemoryGrowthEntry, RangeAppSummary,
-    TimelinePoint, WindowTotals,
+    EnergyLedger, IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot, MemoryGrowthEntry,
+    RangeAppSummary, TimelinePoint, WindowTotals,
 };
 use osko_core::paths;
 use serde::Serialize;
@@ -112,6 +112,13 @@ fn get_incidents(hours: f64, limit: Option<i64>) -> Result<Vec<IncidentRecord>, 
     let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
     let since_ts = now_unix_ts() - ((hours.clamp(1.0, 24.0 * 30.0)) * 3600.0) as i64;
     db.query_recent_incidents(since_ts, limit.unwrap_or(40).clamp(1, 200))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_energy_ledger(days: Option<usize>) -> Result<EnergyLedger, String> {
+    let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+    db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts())
         .map_err(|e| e.to_string())
 }
 
@@ -260,6 +267,7 @@ fn main() {
             get_window_apps,
             get_memory_growth,
             get_incidents,
+            get_energy_ledger,
             get_cmdlines,
             terminate_process,
             start_daemon,

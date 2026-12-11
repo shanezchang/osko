@@ -177,7 +177,7 @@ enum TopSort {
     Wakeups,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum CliAction {
     Help,
     Status,
@@ -185,9 +185,10 @@ enum CliAction {
     Top { by: TopSort, limit: usize },
     Leaks { hours: i64, limit: usize },
     Dev,
+    Energy { days: usize, tariff: f64 },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct ParsedCli {
     action: CliAction,
     json: bool,
@@ -224,6 +225,8 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
     let mut hours: Option<i64> = None;
     let mut limit: Option<i64> = None;
     let mut by: Option<TopSort> = None;
+    let mut days: Option<usize> = None;
+    let mut tariff: Option<f64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -280,6 +283,26 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
                         ));
                     }
                 });
+            }
+            "--days" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--days")?;
+                let parsed = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --days '{val}' (expected positive integer)"))?;
+                if parsed < 1 {
+                    return Err(format!("invalid --days '{val}' (must be >= 1)"));
+                }
+                days = Some(parsed.clamp(1, 3650));
+            }
+            "--tariff" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--tariff")?;
+                let parsed = val
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid --tariff '{val}' (expected number)"))?;
+                if !parsed.is_finite() || parsed < 0.0 {
+                    return Err(format!("invalid --tariff '{val}' (must be >= 0)"));
+                }
+                tariff = Some(parsed);
             }
             other if other.starts_with('-') => {
                 return Err(format!("unknown flag: {other}"));
@@ -342,6 +365,15 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
                 return Err("dev does not accept --hours, --limit, or --by".into());
             }
             CliAction::Dev
+        }
+        "energy" => {
+            if hours.is_some() || limit.is_some() || by.is_some() {
+                return Err("energy accepts --days and --tariff".into());
+            }
+            CliAction::Energy {
+                days: days.unwrap_or(30),
+                tariff: tariff.unwrap_or(0.55),
+            }
         }
         other => return Err(format!("unknown command: {other}")),
     };
@@ -456,6 +488,7 @@ fn main() -> Result<()> {
         CliAction::Top { by, limit } => cmd_top(by, limit, parsed.json, parsed.lang),
         CliAction::Leaks { hours, limit } => cmd_leaks(hours, limit, parsed.json, parsed.lang),
         CliAction::Dev => cmd_dev(parsed.json, parsed.lang),
+        CliAction::Energy { days, tariff } => cmd_energy(days, tariff, parsed.json, parsed.lang),
         CliAction::Help => {
             print_help(parsed.lang);
             Ok(())
@@ -472,7 +505,8 @@ fn print_help(lang: Lang) {
                osko why [--hours 24] [--json] [--lang en|zh]       Recent incidents, top apps & memory growth\n  \
                osko top [--by cpu|mem|wakeups] [--limit 15] [--json]\n  \
                osko leaks [--hours 6] [--limit 15] [--json]        Rank sustained net memory growth\n  \
-               osko dev [--json] [--lang en|zh]                    Active local dev services & listening ports"
+               osko dev [--json] [--lang en|zh]                    Active local dev services & listening ports\n  \
+               osko energy [--days 30] [--tariff 0.55] [--json]    Permanent daily/monthly energy & cost ledger"
         ),
         Lang::Zh => println!(
             "Osko — macOS 系统硬件与历史负载诊断\n\n\
@@ -481,7 +515,8 @@ fn print_help(lang: Lang) {
                osko why [--hours 24] [--json] [--lang en|zh]       查看近期异常、主要进程与内存增长\n  \
                osko top [--by cpu|mem|wakeups] [--limit 15] [--json]\n  \
                osko leaks [--hours 6] [--limit 15] [--json]        查看内存净增长排行\n  \
-               osko dev [--json] [--lang en|zh]                    查看活跃本地服务与监听端口"
+               osko dev [--json] [--lang en|zh]                    查看活跃本地服务与监听端口\n  \
+               osko energy [--days 30] [--tariff 0.55] [--json]    查看永久累计日/月耗电与电费账单"
         ),
     }
 }
@@ -1029,6 +1064,134 @@ fn cmd_dev(json_mode: bool, lang: Lang) -> Result<()> {
             cwd
         );
     }
+    Ok(())
+}
+
+/// Estimates wall-plug energy (kWh) from measured core (CPU+GPU) Wh and active duration:
+/// assumes ~30W board/RAM/SSD/fan overhead and ~87% PSU efficiency.
+fn est_wall_kwh(core_wh: f64, active_secs: u64) -> f64 {
+    let board_wh = 30.0 * (active_secs as f64 / 3600.0);
+    ((core_wh + board_wh) / 0.87) / 1000.0
+}
+
+fn cmd_energy(days: usize, tariff: f64, json_mode: bool, lang: Lang) -> Result<()> {
+    let now = now_unix_ts();
+    let db = TelemetryDb::open_ro(&paths::db_path())?;
+    let ledger = db.query_energy_ledger(days, now)?;
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&ledger)?);
+        return Ok(());
+    }
+
+    let today_wall = est_wall_kwh(ledger.today_wh, ledger.today_active_secs);
+    let month_wall = est_wall_kwh(ledger.month_wh, ledger.month_active_secs);
+    let year_wall = est_wall_kwh(ledger.year_wh, ledger.year_active_secs);
+    let total_wall = est_wall_kwh(ledger.all_time_wh, ledger.all_time_active_secs);
+
+    match lang {
+        Lang::En => {
+            println!("Permanent Energy Ledger (never expires · tariff ¥{tariff:.2}/kWh)");
+            println!("{}", "─".repeat(78));
+            println!(
+                "Today:    {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
+                ledger.today_wh,
+                today_wall,
+                today_wall * tariff,
+                fmt_duration(ledger.today_active_secs)
+            );
+            println!(
+                "Month:    {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
+                ledger.month_wh,
+                month_wall,
+                month_wall * tariff,
+                fmt_duration(ledger.month_active_secs)
+            );
+            println!(
+                "Year:     {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
+                ledger.year_wh,
+                year_wall,
+                year_wall * tariff,
+                fmt_duration(ledger.year_active_secs)
+            );
+            println!(
+                "All-Time: {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · peak {}",
+                ledger.all_time_wh,
+                total_wall,
+                total_wall * tariff,
+                ledger
+                    .peak_power_watts
+                    .map(|w| format!("{w:.1} W"))
+                    .unwrap_or_else(|| "—".into())
+            );
+        }
+        Lang::Zh => {
+            println!("永久能耗与电费账单（永不过期 · 电价 ¥{tariff:.2}/度）");
+            println!("{}", "─".repeat(78));
+            println!(
+                "今日累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
+                ledger.today_wh,
+                today_wall,
+                today_wall * tariff,
+                fmt_duration(ledger.today_active_secs)
+            );
+            println!(
+                "本月累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
+                ledger.month_wh,
+                month_wall,
+                month_wall * tariff,
+                fmt_duration(ledger.month_active_secs)
+            );
+            println!(
+                "今年累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
+                ledger.year_wh,
+                year_wall,
+                year_wall * tariff,
+                fmt_duration(ledger.year_active_secs)
+            );
+            println!(
+                "历史总计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 历史峰值 {}",
+                ledger.all_time_wh,
+                total_wall,
+                total_wall * tariff,
+                ledger
+                    .peak_power_watts
+                    .map(|w| format!("{w:.1} W"))
+                    .unwrap_or_else(|| "—".into())
+            );
+        }
+    }
+
+    if !ledger.daily.is_empty() {
+        println!();
+        println!(
+            "{:<12} {:>10} {:>10} {:>10} {:>9} {:>10}",
+            lang.t("Date", "日期"),
+            lang.t("Active", "时长"),
+            lang.t("Core Wh", "核心Wh"),
+            lang.t("Wall kWh", "墙插度"),
+            lang.t("Cost", "估算电费"),
+            lang.t("Peak W", "峰值瓦数")
+        );
+        println!("{}", "─".repeat(68));
+        for d in ledger.daily.iter().rev() {
+            let wall = est_wall_kwh(d.energy_wh, d.active_secs);
+            let peak = d
+                .power_peak_w
+                .map(|w| format!("{w:.1} W"))
+                .unwrap_or_else(|| "—".into());
+            println!(
+                "{:<12} {:>10} {:>10.1} {:>10.3} {:>8.2}¥ {:>10}",
+                d.day,
+                fmt_duration(d.active_secs),
+                d.energy_wh,
+                wall,
+                wall * tariff,
+                peak
+            );
+        }
+    }
+
     Ok(())
 }
 

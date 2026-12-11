@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  EnergyLedger,
   IncidentRecord,
   LiveSnapshot,
   MemoryGrowthEntry,
@@ -17,6 +18,7 @@ export const api = {
     invoke<MemoryGrowthEntry[]>('get_memory_growth', { hours, limit }),
   getIncidents: (hours: number, limit = 40) =>
     invoke<IncidentRecord[]>('get_incidents', { hours, limit }),
+  getEnergyLedger: (days = 30) => invoke<EnergyLedger>('get_energy_ledger', { days }),
   getCmdlines: (pids: number[]) => invoke<Record<number, string>>('get_cmdlines', { pids }),
   terminateProcess: (pid: number, force: boolean) =>
     invoke<void>('terminate_process', { pid, force }),
