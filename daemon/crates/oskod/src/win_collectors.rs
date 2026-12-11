@@ -16,18 +16,24 @@ use sysinfo::{
     CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate,
     RefreshKind, System, UpdateKind,
 };
-use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
     MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows_sys::Win32::System::Memory::{
+    FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+};
 use windows_sys::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCloseQuery,
     PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+    RegOpenKeyExW,
+};
 
 const PROTECTED_SYSTEM_NAMES: &[&str] = &[
     "system",
@@ -101,15 +107,24 @@ fn read_reg_string(subkey: &str, value: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Native Windows 11 PDH Energy Meter (RAPL) reader.
+/// Native Windows 11 PDH telemetry reader (RAPL Energy Meter + CPU User/System split).
 /// Zero child processes, no elevation required.
-struct PdhEnergyMeter {
+struct PdhSensors {
     query: isize,
     pkg_power: Option<isize>,
     pkg_energy: Option<isize>,
+    cpu_user: Option<isize>,
+    cpu_sys: Option<isize>,
 }
 
-impl PdhEnergyMeter {
+struct PdhSample {
+    cpu_power_watts: Option<f64>,
+    cpu_energy_wh: Option<f64>,
+    cpu_user_pct: Option<f64>,
+    cpu_sys_pct: Option<f64>,
+}
+
+impl PdhSensors {
     fn open() -> Option<Self> {
         let mut query: isize = 0;
         let status = unsafe { PdhOpenQueryW(ptr::null(), 0, &mut query) };
@@ -119,15 +134,20 @@ impl PdhEnergyMeter {
 
         let pkg_power = add_pdh_counter(query, r"\Energy Meter(RAPL_Package0_PKG)\Power");
         let pkg_energy = add_pdh_counter(query, r"\Energy Meter(RAPL_Package0_PKG)\Energy");
+        let cpu_user = add_pdh_counter(query, r"\Processor(_Total)\% User Time");
+        let cpu_sys = add_pdh_counter(query, r"\Processor(_Total)\% Privileged Time");
 
-        if pkg_power.is_none() && pkg_energy.is_none() {
+        if pkg_power.is_none()
+            && pkg_energy.is_none()
+            && cpu_user.is_none()
+            && cpu_sys.is_none()
+        {
             unsafe {
                 PdhCloseQuery(query);
             }
             return None;
         }
 
-        // Initial baseline collection so rate counters are ready on next tick.
         unsafe {
             PdhCollectQueryData(query);
         }
@@ -136,34 +156,169 @@ impl PdhEnergyMeter {
             query,
             pkg_power,
             pkg_energy,
+            cpu_user,
+            cpu_sys,
         })
     }
 
-    /// Returns `(cpu_package_watts, cpu_package_energy_wh_since_boot)`.
-    fn sample(&mut self) -> (Option<f64>, Option<f64>) {
+    fn sample(&mut self) -> PdhSample {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return (None, None);
+            return PdhSample {
+                cpu_power_watts: None,
+                cpu_energy_wh: None,
+                cpu_user_pct: None,
+                cpu_sys_pct: None,
+            };
         }
-        let power_w = self.pkg_power.and_then(|c| {
+        let cpu_power_watts = self.pkg_power.and_then(|c| {
             let mw = read_pdh_double(c)?;
             let w = mw / 1000.0;
             (w.is_finite() && (0.0..=1000.0).contains(&w)).then_some(w)
         });
-        let energy_wh = self.pkg_energy.and_then(|c| {
+        let cpu_energy_wh = self.pkg_energy.and_then(|c| {
             let pwh = read_pdh_double(c)?;
             let wh = pwh / 1e12;
             (wh.is_finite() && wh >= 0.0).then_some(wh)
         });
-        (power_w, energy_wh)
+        let cpu_user_pct = self
+            .cpu_user
+            .and_then(read_pdh_double)
+            .map(|v| v.clamp(0.0, 100.0));
+        let cpu_sys_pct = self
+            .cpu_sys
+            .and_then(read_pdh_double)
+            .map(|v| v.clamp(0.0, 100.0));
+        PdhSample {
+            cpu_power_watts,
+            cpu_energy_wh,
+            cpu_user_pct,
+            cpu_sys_pct,
+        }
     }
 }
 
-impl Drop for PdhEnergyMeter {
+impl Drop for PdhSensors {
     fn drop(&mut self) {
         unsafe {
             PdhCloseQuery(self.query);
         }
     }
+}
+
+/// Optional read-only bridge for HWiNFO64 Shared Memory (`Global\HWiNFO_SENS_SM2`).
+/// When the user runs HWiNFO in sensor-only mode (often backed by PawnIO), Osko
+/// seamlessly picks up CPU Tctl/Tdie temperature, SSD temperature, and motherboard fans.
+#[derive(Default)]
+struct ExternalSensorBridge {
+    cpu_temp_c: Option<f64>,
+    ssd_temp_c: Option<f64>,
+    fans: Vec<FanInfo>,
+}
+
+#[repr(C, packed)]
+struct HwInfoHeader {
+    dw_signature: u32,
+    dw_version: u32,
+    dw_revision: u32,
+    poll_time: i64,
+    dw_offset_of_sensor_section: u32,
+    dw_size_of_sensor_element: u32,
+    dw_num_sensor_elements: u32,
+    dw_offset_of_reading_section: u32,
+    dw_size_of_reading_element: u32,
+    dw_num_reading_elements: u32,
+}
+
+#[repr(C, packed)]
+struct HwInfoReading {
+    t_reading: u32, // 1=Temp, 2=Volt, 3=Fan, 4=Current, 5=Power, 6=Clock, 7=Usage, 8=Other
+    dw_sensor_index: u32,
+    dw_reading_id: u32,
+    sz_label_orig: [u8; 128],
+    sz_label_user: [u8; 128],
+    sz_unit: [u8; 16],
+    value: f64,
+    value_min: f64,
+    value_max: f64,
+    value_avg: f64,
+}
+
+fn cstr_bytes(buf: &[u8]) -> String {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..len]).trim().to_string()
+}
+
+fn read_hwinfo_shared_memory() -> ExternalSensorBridge {
+    let mut out = ExternalSensorBridge::default();
+    let name = to_wide_null(r"Global\HWiNFO_SENS_SM2");
+    let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+    if handle.is_null() {
+        return out;
+    }
+    let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0) };
+    if view.Value.is_null() {
+        unsafe {
+            CloseHandle(handle);
+        }
+        return out;
+    }
+
+    unsafe {
+        let base = view.Value as *const u8;
+        let hdr = ptr::read_unaligned(base as *const HwInfoHeader);
+        // 'HWiS' = 0x53695748
+        if hdr.dw_signature == 0x5369_5748
+            && hdr.dw_size_of_reading_element as usize >= std::mem::size_of::<HwInfoReading>()
+            && hdr.dw_num_reading_elements <= 4096
+        {
+            let offset = hdr.dw_offset_of_reading_section as usize;
+            let stride = hdr.dw_size_of_reading_element as usize;
+            let count = hdr.dw_num_reading_elements as usize;
+            let mut fan_idx = 0u32;
+            for i in 0..count {
+                let elem_ptr = base.add(offset + i * stride) as *const HwInfoReading;
+                let r = ptr::read_unaligned(elem_ptr);
+                let val = r.value;
+                if !val.is_finite() {
+                    continue;
+                }
+                let label = cstr_bytes(&r.sz_label_orig);
+                let lower = label.to_ascii_lowercase();
+                match r.t_reading {
+                    1 => {
+                        if out.cpu_temp_c.is_none()
+                            && (lower.contains("cpu (tctl/tdie)")
+                                || lower.contains("cpu package")
+                                || lower == "cpu die (average)")
+                            && (10.0..=125.0).contains(&val)
+                        {
+                            out.cpu_temp_c = Some(val);
+                        } else if out.ssd_temp_c.is_none()
+                            && (lower.contains("drive temperature") || lower.contains("nvme"))
+                            && (5.0..=100.0).contains(&val)
+                        {
+                            out.ssd_temp_c = Some(val);
+                        }
+                    }
+                    3 if (0.0..=12_000.0).contains(&val) && out.fans.len() < 8 => {
+                        out.fans.push(FanInfo {
+                            index: fan_idx,
+                            name: label,
+                            rpm: val,
+                            min_rpm: 0.0,
+                            max_rpm: 3000.0,
+                        });
+                        fan_idx += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        UnmapViewOfFile(view);
+        CloseHandle(handle);
+    }
+
+    out
 }
 
 fn add_pdh_counter(query: isize, path: &str) -> Option<isize> {
@@ -245,9 +400,23 @@ impl NvmlReader {
             .map(|mw| mw as f64 / 1000.0)
             .filter(|w| w.is_finite() && *w >= 0.0);
 
-        // NVML 0.10 exposes fan speed as percentage rather than true RPM;
-        // leave `fans` empty until true RPM sensors (PawnIO / NVML RPM) are wired in.
-        let fans: Vec<FanInfo> = Vec::new();
+        let mut fans: Vec<FanInfo> = Vec::new();
+        let fan_count = dev.num_fans().unwrap_or(1).min(4);
+        for idx in 0..fan_count {
+            if let Ok(rpm) = dev.fan_speed_rpm(idx) {
+                fans.push(FanInfo {
+                    index: idx,
+                    name: if fan_count == 1 {
+                        "GPU Fan".into()
+                    } else {
+                        format!("GPU Fan {}", idx + 1)
+                    },
+                    rpm: rpm as f64,
+                    min_rpm: 0.0,
+                    max_rpm: 3500.0,
+                });
+            }
+        }
 
         GpuSample {
             pct,
@@ -440,7 +609,7 @@ pub struct CollectorEngine {
     sys: System,
     disks: Disks,
     networks: Networks,
-    energy_meter: Option<PdhEnergyMeter>,
+    pdh: Option<PdhSensors>,
     nvml: Option<NvmlReader>,
     hardware: HardwareProfile,
     self_pid: i32,
@@ -465,7 +634,7 @@ impl CollectorEngine {
         sys.refresh_memory();
         let disks = Disks::new_with_refreshed_list();
         let networks = Networks::new_with_refreshed_list();
-        let energy_meter = PdhEnergyMeter::open();
+        let pdh = PdhSensors::open();
         let nvml = NvmlReader::init();
         let hardware = probe_hardware_profile(&sys, nvml.as_ref());
 
@@ -473,7 +642,7 @@ impl CollectorEngine {
             sys,
             disks,
             networks,
-            energy_meter,
+            pdh,
             nvml,
             hardware,
             self_pid: std::process::id() as i32,
@@ -574,12 +743,23 @@ impl CollectorEngine {
             net_vpn_active,
         ) = self.collect_network(dt_secs);
 
-        // Hardware power sensors: CPU RAPL (PDH) + GPU NVML
-        let (cpu_power_watts, cpu_energy_wh) = self
-            .energy_meter
-            .as_mut()
-            .map(|m| m.sample())
-            .unwrap_or((None, None));
+        // Hardware power & thermal sensors: PDH (RAPL + User/Sys split) + NVML + optional HWiNFO bridge
+        let pdh_sample = self.pdh.as_mut().map(|m| m.sample()).unwrap_or(PdhSample {
+            cpu_power_watts: None,
+            cpu_energy_wh: None,
+            cpu_user_pct: None,
+            cpu_sys_pct: None,
+        });
+        let cpu_power_watts = pdh_sample.cpu_power_watts;
+        let cpu_energy_wh = pdh_sample.cpu_energy_wh;
+        let (cpu_user, cpu_system) = match (pdh_sample.cpu_user_pct, pdh_sample.cpu_sys_pct) {
+            (Some(u), Some(s)) if u + s > 0.01 => {
+                let scale = cpu_total / (u + s);
+                ((u * scale).clamp(0.0, cpu_total), (s * scale).clamp(0.0, cpu_total))
+            }
+            _ => (cpu_total, 0.0),
+        };
+
         let gpu_sample = self.nvml.as_ref().map(|n| n.sample());
         let gpu_power_watts = gpu_sample.as_ref().and_then(|g| g.power_watts);
         let power_watts = match (cpu_power_watts, gpu_power_watts) {
@@ -589,12 +769,30 @@ impl CollectorEngine {
             (None, None) => None,
         };
 
+        let ext = read_hwinfo_shared_memory();
+        let mut all_fans = ext.fans;
+        if let Some(ref g) = gpu_sample {
+            for f in &g.fans {
+                all_fans.push(FanInfo {
+                    index: all_fans.len() as u32,
+                    name: f.name.clone(),
+                    rpm: f.rpm,
+                    min_rpm: f.min_rpm,
+                    max_rpm: f.max_rpm,
+                });
+            }
+        }
+
         let pwr = read_windows_power_status();
         let gpu_temp_c = gpu_sample.as_ref().and_then(|g| g.temp_c);
-        let thermal_level = match gpu_temp_c {
-            Some(t) if t >= 88.0 => 3,
-            Some(t) if t >= 80.0 => 2,
-            Some(t) if t >= 72.0 => 1,
+        let peak_temp = [ext.cpu_temp_c, gpu_temp_c]
+            .into_iter()
+            .flatten()
+            .reduce(f64::max);
+        let thermal_level = match peak_temp {
+            Some(t) if t >= 92.0 => 3,
+            Some(t) if t >= 82.0 => 2,
+            Some(t) if t >= 74.0 => 1,
             _ => 0,
         };
 
@@ -689,8 +887,8 @@ impl CollectorEngine {
         let host = HostTelemetry {
             ts: now_unix,
             cpu_total,
-            cpu_user: cpu_total,
-            cpu_system: 0.0,
+            cpu_user,
+            cpu_system,
             cores_total,
             cores_efficiency: 0,
             cores_performance: cores_total,
@@ -736,11 +934,11 @@ impl CollectorEngine {
             battery_health_pct: None,
             battery_cycles: None,
             battery_design_cycles: None,
-            cpu_temp_c: None,
-            cpu_temp_peak_c: None,
+            cpu_temp_c: ext.cpu_temp_c,
+            cpu_temp_peak_c: ext.cpu_temp_c,
             gpu_temp_c,
-            ssd_temp_c: None,
-            fans: gpu_sample.map(|g| g.fans).unwrap_or_default(),
+            ssd_temp_c: ext.ssd_temp_c,
+            fans: all_fans,
             thermal_level,
             load_1m: (cpu_total / 100.0) * (cores_total as f64),
             load_5m: 0.0,
@@ -1195,11 +1393,63 @@ fn probe_hardware_profile(sys: &System, nvml: Option<&NvmlReader>) -> HardwarePr
         gpu_name,
         mem_physical_bytes: sys.total_memory(),
         boot_ts,
-        disk_model: "NVMe / Local Storage".into(),
+        disk_model: probe_primary_disk_model().unwrap_or_else(|| "NVMe / Local Storage".into()),
         disk_smart_status: "Healthy".into(),
         adapter_name: None,
         adapter_watts: None,
     }
+}
+
+fn probe_primary_disk_model() -> Option<String> {
+    let root = r"SYSTEM\CurrentControlSet\Enum\SCSI";
+    for dev_key in enum_hklm_subkeys(root) {
+        let dev_path = format!(r"{root}\{dev_key}");
+        for inst_key in enum_hklm_subkeys(&dev_path) {
+            let inst_path = format!(r"{dev_path}\{inst_key}");
+            if let Some(name) = read_reg_string(&inst_path, "FriendlyName") {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn enum_hklm_subkeys(subkey: &str) -> Vec<String> {
+    let subkey_w = to_wide_null(subkey);
+    let mut hkey = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey)
+    };
+    if status != 0 || hkey.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let rc = unsafe {
+            RegEnumKeyExW(
+                hkey,
+                idx,
+                buf.as_mut_ptr(),
+                &mut len,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        idx += 1;
+    }
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    out
 }
 
 fn probe_windows_os_version() -> String {
