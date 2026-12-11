@@ -26,7 +26,7 @@ if (-not $SkipBuild) {
     Write-Host "[osko] Building Tauri v2 release host..." -ForegroundColor Cyan
     Push-Location $tauriDir
     try {
-        cargo build --release
+        cargo build --release --features custom-protocol
         if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
     } finally {
         Pop-Location

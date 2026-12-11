@@ -9,6 +9,10 @@ edition = "2024"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 anyhow = "1.0"
 osko-core = { path = "../../daemon/crates/osko-core" }
