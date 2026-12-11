@@ -173,6 +173,18 @@ Or run build steps individually:
 ./scripts/install-daemon.sh   # Install/upgrade LaunchAgent & ~/.local/bin/osko only
 ```
 
+### Windows 11 (Cross-Platform Support)
+
+Osko also supports **Windows 10/11 (x64)** via a native Rust daemon (`oskod.exe`, unprivileged PDH RAPL + NVIDIA NVML + Win32 TCP/process telemetry), permanent non-expiring hourly/daily energy storage, the `osko` CLI, and a **Tauri v2** desktop workbench (`desktop/`):
+
+```powershell
+# Install & start 24/7 user-level scheduled task (no admin required) + CLI
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install-daemon.ps1
+
+# Build & install the Tauri v2 Windows desktop app (Start Menu shortcut + tray)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install-app.ps1 -Launch
+```
+
 ---
 
 ## CLI
@@ -185,6 +197,7 @@ osko why                    # Last 24h incidents, top consumers, and 1h memory g
 osko top --by mem           # Live top 15 app groups (--by cpu|mem|wakeups)
 osko leaks --hours 6        # Rank sustained net memory growth over the last 6 hours
 osko dev                    # Active local dev services, listening ports & working directories
+osko energy --tariff 0.55   # Permanent daily/monthly/all-time energy & cost ledger
 ```
 
 Every subcommand supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=zh`) for Simplified Chinese output.
@@ -231,9 +244,10 @@ See [PRODUCT.md](PRODUCT.md) for the full design specification, retention tiers,
 
 ```text
 daemon/
-├── crates/osko-core/        # 3-tier SQLite WAL schema, IPC protocol, incident detector
-├── crates/oskod/            # Rust + C FFI resident daemon (Mach / IOKit / AppleSMC / libproc)
+├── crates/osko-core/        # SQLite WAL schema (permanent hour/daily/incidents), IPC, incident detector
+├── crates/oskod/            # Resident daemon (macOS C FFI + Windows PDH RAPL/NVML/Win32)
 └── crates/osko-cli/         # Native CLI (`osko`)
+desktop/                     # Cross-platform Tauri v2 + React 19 desktop & tray app (Windows)
 Sources/Osko/
 ├── Data/                    # Read-only SQLite WAL reader, Unix socket client, LaunchAgent manager
 ├── UI/                      # Liquid Glass design system, reactive localization, monotone splines
