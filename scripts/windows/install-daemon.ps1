@@ -67,8 +67,12 @@ if (-not $NoAutoStart) {
 }
 
 Write-Host "[osko] Launching background oskod..." -ForegroundColor Cyan
-Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbsLauncher`"" -WindowStyle Hidden
-Start-Sleep -Seconds 2
+if (-not $NoAutoStart) {
+    Start-ScheduledTask -TaskName $taskName
+} else {
+    Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$vbsLauncher`"" -WindowStyle Hidden
+}
+Start-Sleep -Seconds 3
 
 $oskoExe = Join-Path $binDir 'osko.exe'
 & $oskoExe status
