@@ -9,6 +9,8 @@ pub struct HardwareProfile {
     pub cpu_cores_efficiency: u32,
     pub cpu_cores_performance: u32,
     pub gpu_cores: u32,
+    #[serde(default)]
+    pub gpu_name: Option<String>,
     pub mem_physical_bytes: u64,
     pub boot_ts: i64,
     pub disk_model: String,
@@ -92,6 +94,12 @@ pub struct HostTelemetry {
     pub net_vpn_active: bool,
 
     pub power_watts: Option<f64>,
+    #[serde(default)]
+    pub cpu_power_watts: Option<f64>,
+    #[serde(default)]
+    pub gpu_power_watts: Option<f64>,
+    #[serde(default)]
+    pub cpu_energy_wh: Option<f64>,
     #[serde(default)]
     pub dc_in_watts: Option<f64>,
     pub battery_pct: Option<f64>,

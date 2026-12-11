@@ -1,5 +1,6 @@
 pub mod db;
 pub mod incidents;
+pub mod ipc;
 pub mod models;
 pub mod paths;
 
@@ -49,6 +50,9 @@ mod tests {
             net_ipv4: Some("192.0.2.10".into()),
             net_vpn_active: false,
             power_watts: Some(14.5),
+            cpu_power_watts: None,
+            gpu_power_watts: None,
+            cpu_energy_wh: None,
             dc_in_watts: Some(15.0),
             battery_pct: Some(92.0),
             charging: Some(false),

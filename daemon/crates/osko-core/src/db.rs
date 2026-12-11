@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, params};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -108,6 +109,7 @@ impl TelemetryDb {
             PRAGMA journal_size_limit = 16777216;
             ",
         )?;
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 
         let mut db = Self {

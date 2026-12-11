@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail};
 use osko_core::db::TelemetryDb;
+use osko_core::ipc;
 use osko_core::models::{IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot};
 use osko_core::paths;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_HOURS: i64 = 24 * 365;
@@ -358,7 +358,7 @@ fn now_unix_ts() -> i64 {
 
 fn ipc_call(req: &IpcRequest, lang: Lang) -> Result<IpcResponse> {
     let sock = paths::socket_path();
-    let mut stream = UnixStream::connect(&sock).with_context(|| match lang {
+    let mut stream = ipc::connect_socket(&sock).with_context(|| match lang {
         Lang::En => format!(
             "Failed to connect to background daemon ({}); start oskod first",
             sock.display()
@@ -495,16 +495,45 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
     let hw = &snap.hardware;
     let h = &snap.host;
     let d = &snap.daemon;
+    let cpu_desc_en = if hw.cpu_cores_efficiency > 0 {
+        format!(
+            "{}-core CPU {}E+{}P",
+            hw.cpu_cores_total, hw.cpu_cores_efficiency, hw.cpu_cores_performance
+        )
+    } else {
+        format!("{}-thread CPU", hw.cpu_cores_total)
+    };
+    let cpu_desc_zh = if hw.cpu_cores_efficiency > 0 {
+        format!(
+            "{}核 CPU {}E+{}P",
+            hw.cpu_cores_total, hw.cpu_cores_efficiency, hw.cpu_cores_performance
+        )
+    } else {
+        format!("{}线程 CPU", hw.cpu_cores_total)
+    };
+    let gpu_hdr_en = if hw.gpu_cores > 0 {
+        format!("{}-core GPU", hw.gpu_cores)
+    } else if let Some(ref gname) = hw.gpu_name {
+        gname.clone()
+    } else {
+        "Integrated GPU".into()
+    };
+    let gpu_hdr_zh = if hw.gpu_cores > 0 {
+        format!("{}核 GPU", hw.gpu_cores)
+    } else if let Some(ref gname) = hw.gpu_name {
+        gname.clone()
+    } else {
+        "集成显卡".into()
+    };
+
     match lang {
         Lang::En => {
             println!(
-                "{} ({} · {}-core CPU {}E+{}P · {}-core GPU · {} · {})",
+                "{} ({} · {} · {} · {} · {})",
                 hw.chip_name,
                 hw.model_id,
-                hw.cpu_cores_total,
-                hw.cpu_cores_efficiency,
-                hw.cpu_cores_performance,
-                hw.gpu_cores,
+                cpu_desc_en,
+                gpu_hdr_en,
                 fmt_bytes(hw.mem_physical_bytes),
                 hw.os_version
             );
@@ -528,13 +557,11 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
         }
         Lang::Zh => {
             println!(
-                "{} ({} · {}核 CPU {}E+{}P · {}核 GPU · {} · {})",
+                "{} ({} · {} · {} · {} · {})",
                 hw.chip_name,
                 hw.model_id,
-                hw.cpu_cores_total,
-                hw.cpu_cores_efficiency,
-                hw.cpu_cores_performance,
-                hw.gpu_cores,
+                cpu_desc_zh,
+                gpu_hdr_zh,
                 fmt_bytes(hw.mem_physical_bytes),
                 hw.os_version
             );
@@ -580,10 +607,28 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" / ")
     };
-    let power_str = h
-        .power_watts
-        .map(|w| format!("{w:.1} W"))
-        .unwrap_or_else(|| "—".into());
+    let power_str = match (h.power_watts, h.cpu_power_watts, h.gpu_power_watts) {
+        (Some(total), Some(cpu_w), Some(gpu_w)) => {
+            format!("{total:.1} W [CPU {cpu_w:.1}W + GPU {gpu_w:.1}W]")
+        }
+        (Some(total), Some(cpu_w), None) => format!("{total:.1} W [CPU {cpu_w:.1}W]"),
+        (Some(total), None, Some(gpu_w)) => format!("{total:.1} W [GPU {gpu_w:.1}W]"),
+        (Some(total), None, None) => format!("{total:.1} W"),
+        (None, _, _) => "—".into(),
+    };
+    let energy_suffix_en = h
+        .cpu_energy_wh
+        .map(|wh| format!("  CPU Since Boot: {wh:.1} Wh ({:.3} kWh)", wh / 1000.0))
+        .unwrap_or_default();
+    let energy_suffix_zh = h
+        .cpu_energy_wh
+        .map(|wh| format!("  开机 CPU 累计: {wh:.1} Wh ({:.3} 度)", wh / 1000.0))
+        .unwrap_or_default();
+    let gpu_label = hw
+        .gpu_name
+        .as_deref()
+        .map(|n| format!("{n} · "))
+        .unwrap_or_default();
     let ssd_temp = h
         .ssd_temp_c
         .map(|t| format!("{t:.1}°C"))
@@ -604,7 +649,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 fmt_bytes(h.mem_compressed),
                 fmt_bytes(h.swap_used)
             );
-            println!("GPU:    {gpu_str} (Temp {gpu_temp})  Fans: {fans_str}");
+            println!("GPU:    {gpu_label}{gpu_str} (Temp {gpu_temp})  Fans: {fans_str}");
             let adapter_str = if h.external_power == Some(false) {
                 "Battery".into()
             } else if let Some(w) = hw.adapter_watts {
@@ -624,7 +669,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                     )
                 })
                 .unwrap_or_else(|| "—".into());
-            println!("Power:  {power_str} ({adapter_str})  Battery: {batt_str}");
+            println!("Power:  {power_str} ({adapter_str})  Battery: {batt_str}{energy_suffix_en}");
             println!(
                 "Disk:   {} / {} ({} free · SSD {ssd_temp})  Live R {} W {}",
                 fmt_bytes(h.disk_used_bytes),
@@ -664,7 +709,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 fmt_bytes(h.mem_compressed),
                 fmt_bytes(h.swap_used)
             );
-            println!("GPU:   {gpu_str} (温度 {gpu_temp})  风扇: {fans_str}");
+            println!("GPU:   {gpu_label}{gpu_str} (温度 {gpu_temp})  风扇: {fans_str}");
             let adapter_str = if h.external_power == Some(false) {
                 "电池".into()
             } else if let Some(w) = hw.adapter_watts {
@@ -684,7 +729,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                     )
                 })
                 .unwrap_or_else(|| "—".into());
-            println!("电源:  {power_str} ({adapter_str})  电池: {batt_str}");
+            println!("电源:  {power_str} ({adapter_str})  电池: {batt_str}{energy_suffix_zh}");
             println!(
                 "硬盘:  {} / {} (剩余 {} · SSD {ssd_temp})  实时 ↓{} ↑{}",
                 fmt_bytes(h.disk_used_bytes),
