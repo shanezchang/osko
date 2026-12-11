@@ -463,6 +463,13 @@ fn handle_client(
                 pid: std::process::id() as i32,
                 version: VERSION.to_string(),
             },
+            Ok(IpcRequest::Shutdown) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                IpcResponse::Pong {
+                    pid: std::process::id() as i32,
+                    version: VERSION.to_string(),
+                }
+            }
             Ok(IpcRequest::Health) => {
                 last_client_ms.store(
                     (daemon_epoch.elapsed().as_millis() as u64).max(1),

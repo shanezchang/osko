@@ -10,7 +10,10 @@ $localCli = Join-Path $env:USERPROFILE '.local\bin\osko.exe'
 $taskName = 'OskoDaemon'
 
 Write-Host "[osko] Stopping oskod..." -ForegroundColor Cyan
-Get-Process -Name 'oskod' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$installedOskod = Join-Path $installRoot 'bin\oskod.exe'
+Get-CimInstance Win32_Process -Filter "Name='oskod.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -eq $installedOskod } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false

@@ -20,16 +20,18 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
   const [hours, setHours] = useState(1);
   const [bundle, setBundle] = useState<TimelineBundle | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [brush, setBrush] = useState<[number, number] | null>(null);
+  const [brushTs, setBrushTs] = useState<[number, number] | null>(null);
   const [brushedApps, setBrushedApps] = useState<RangeAppSummary[] | null>(null);
 
   useEffect(() => {
     let active = true;
+    let seq = 0;
     const load = () => {
+      const reqId = ++seq;
       api
         .getTimeline(hours, 240)
         .then((res) => {
-          if (active) setBundle(res);
+          if (active && reqId === seq) setBundle(res);
         })
         .catch(() => {});
     };
@@ -42,23 +44,44 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
   }, [hours]);
 
   useEffect(() => {
-    if (!brush || !bundle || bundle.points.length < 2) {
+    if (!brushTs) {
       setBrushedApps(null);
       return;
     }
-    const p0 = bundle.points[brush[0]];
-    const p1 = bundle.points[brush[1]];
-    if (!p0 || !p1) return;
+    let cancelled = false;
     api
-      .getWindowApps(p0.ts, p1.ts, 12)
-      .then(setBrushedApps)
+      .getWindowApps(brushTs[0], brushTs[1], 12)
+      .then((res) => {
+        if (!cancelled) setBrushedApps(res);
+      })
       .catch(() => {});
-  }, [brush, bundle]);
+    return () => {
+      cancelled = true;
+    };
+  }, [brushTs]);
 
   const pts = bundle?.points ?? [];
+  const timestamps = React.useMemo(() => pts.map((p) => p.ts), [pts]);
+  const brushIndices: [number, number] | null = React.useMemo(() => {
+    if (!brushTs || pts.length < 2) return null;
+    let lo = pts.findIndex((p) => p.ts >= brushTs[0]);
+    if (lo < 0) return null;
+    let hi = pts.length - 1;
+    while (hi > lo && pts[hi].ts > brushTs[1]) hi--;
+    return hi > lo ? [lo, hi] : null;
+  }, [brushTs, pts]);
+
+  const handleBrushIdx = (range: [number, number] | null) => {
+    if (!range || !pts[range[0]] || !pts[range[1]]) {
+      setBrushTs(null);
+      return;
+    }
+    setBrushTs([pts[range[0]].ts, pts[range[1]].ts]);
+  };
+
   const hovered = hoverIdx != null && pts[hoverIdx] ? pts[hoverIdx] : null;
   const totals = bundle?.totals;
-  const appsToShow = brushedApps ?? bundle?.top_apps ?? [];
+  const appsToShow = brushTs && brushedApps ? brushedApps : (bundle?.top_apps ?? []);
 
   return (
     <div className="space-y-4">
@@ -71,7 +94,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
               type="button"
               onClick={() => {
                 setHours(r.hours);
-                setBrush(null);
+                setBrushTs(null);
               }}
               className="px-3 py-1 rounded text-xs font-mono-num cursor-pointer transition-colors"
               style={{
@@ -83,10 +106,10 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
               {r.label}
             </button>
           ))}
-          {brush && (
+          {brushTs && (
             <button
               type="button"
-              onClick={() => setBrush(null)}
+              onClick={() => setBrushTs(null)}
               className="ml-2 px-2.5 py-1 rounded text-xs cursor-pointer"
               style={{ backgroundColor: 'var(--vermilion-soft)', color: 'var(--vermilion)' }}
             >
@@ -140,10 +163,11 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
           <SparkChart
             height={92}
             max={100}
+            timestamps={timestamps}
             hoverIndex={hoverIdx}
             onHoverIndex={setHoverIdx}
-            brushRange={brush}
-            onBrushChange={setBrush}
+            brushRange={brushIndices}
+            onBrushChange={handleBrushIdx}
             series={[{ label: 'CPU', values: pts.map((p) => p.cpu_total), color: 'var(--teal)' }]}
           />
         </div>
@@ -157,10 +181,11 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
           </div>
           <SparkChart
             height={92}
+            timestamps={timestamps}
             hoverIndex={hoverIdx}
             onHoverIndex={setHoverIdx}
-            brushRange={brush}
-            onBrushChange={setBrush}
+            brushRange={brushIndices}
+            onBrushChange={handleBrushIdx}
             series={[
               { label: 'Mem', values: pts.map((p) => p.mem_used / 1073741824), color: 'var(--blue)' },
               { label: 'Swap', values: pts.map((p) => p.swap_used / 1073741824), color: 'var(--amber)', fill: false },
@@ -177,10 +202,11 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
           </div>
           <SparkChart
             height={92}
+            timestamps={timestamps}
             hoverIndex={hoverIdx}
             onHoverIndex={setHoverIdx}
-            brushRange={brush}
-            onBrushChange={setBrush}
+            brushRange={brushIndices}
+            onBrushChange={handleBrushIdx}
             series={[
               { label: 'Watts', values: pts.map((p) => p.power_watts ?? null), color: 'var(--vermilion)' },
               { label: 'GPU °C', values: pts.map((p) => p.gpu_temp_c ?? null), color: 'var(--amber)', fill: false },
@@ -199,10 +225,11 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
           </div>
           <SparkChart
             height={92}
+            timestamps={timestamps}
             hoverIndex={hoverIdx}
             onHoverIndex={setHoverIdx}
-            brushRange={brush}
-            onBrushChange={setBrush}
+            brushRange={brushIndices}
+            onBrushChange={handleBrushIdx}
             series={[
               { label: 'Disk', values: pts.map((p) => (p.disk_read_bps + p.disk_write_bps) / 1048576), color: 'var(--amber)' },
               { label: 'Net', values: pts.map((p) => (p.net_in_bps + p.net_out_bps) / 1048576), color: 'var(--teal)', fill: false },
@@ -214,7 +241,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
       {/* Window App Attribution Table */}
       <div className="panel p-4">
         <div className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: 'var(--ink-secondary)' }}>
-          {brush
+          {brushTs
             ? t(lang, 'Brushed Window Attribution', '框选时间窗进程归因')
             : t(lang, 'Window Top Consumers', '当前区间主要消耗排行')}
         </div>

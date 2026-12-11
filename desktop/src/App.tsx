@@ -40,6 +40,9 @@ export const App: React.FC = () => {
     localStorage.getItem('osko.theme') === 'dark' ? 'dark' : 'light'
   );
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
+  const [connected, setConnected] = useState<boolean>(false);
+  const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
+  const [refreshTick, setRefreshTick] = useState<number>(0);
   const [timeline15m, setTimeline15m] = useState<TimelineBundle | null>(null);
   const [timeline24h, setTimeline24h] = useState<TimelineBundle | null>(null);
   const [growth1h, setGrowth1h] = useState<MemoryGrowthEntry[]>([]);
@@ -58,8 +61,11 @@ export const App: React.FC = () => {
     try {
       const snap = await api.getLiveSnapshot();
       setSnapshot(snap);
+      setConnected(true);
+      setLastUpdatedTs(snap.host.ts);
       setError(null);
     } catch (e) {
+      setConnected(false);
       setError(String(e));
     }
   }, []);
@@ -138,8 +144,8 @@ export const App: React.FC = () => {
         <div className="p-3 hairline-t text-[11px] font-mono-num space-y-1" style={{ color: 'var(--ink-muted)' }}>
           <div className="flex items-center justify-between">
             <span>oskod</span>
-            <span style={{ color: snapshot ? 'var(--teal)' : 'var(--vermilion)' }}>
-              {snapshot ? `● #${snapshot.daemon.pid}` : '○ offline'}
+            <span style={{ color: connected && snapshot ? 'var(--teal)' : 'var(--vermilion)' }}>
+              {connected && snapshot ? `● #${snapshot.daemon.pid}` : '○ offline'}
             </span>
           </div>
           {snapshot && (
@@ -186,6 +192,7 @@ export const App: React.FC = () => {
               onClick={() => {
                 pollLive();
                 pollHistory();
+                setRefreshTick((n) => n + 1);
               }}
               className="p-1.5 rounded cursor-pointer hover:opacity-75"
               style={{ border: '1px solid var(--rule)' }}
@@ -233,6 +240,31 @@ export const App: React.FC = () => {
             </div>
           ) : (
             <div className="max-w-6xl mx-auto">
+              {!connected && snapshot && (
+                <div
+                  className="mb-3 px-4 py-2.5 rounded-lg text-xs flex items-center justify-between gap-3"
+                  style={{
+                    backgroundColor: 'var(--vermilion-soft)',
+                    color: 'var(--vermilion)',
+                    border: '1px solid var(--vermilion)',
+                  }}
+                >
+                  <span>
+                    {t(
+                      lang,
+                      `Daemon disconnected — showing stale snapshot (${lastUpdatedTs ? new Date(lastUpdatedTs * 1000).toLocaleTimeString() : '—'}). Process actions disabled.`,
+                      `后台服务已断开 — 当前展示旧快照（${lastUpdatedTs ? new Date(lastUpdatedTs * 1000).toLocaleTimeString() : '—'}），进程操作已禁用。`
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('settings')}
+                    className="underline font-medium shrink-0 cursor-pointer"
+                  >
+                    {t(lang, 'Settings', '前往设置')}
+                  </button>
+                </div>
+              )}
               {tab === 'overview' && snapshot && (
                 <OverviewView
                   lang={lang}
@@ -244,24 +276,32 @@ export const App: React.FC = () => {
               )}
               {tab === 'timeline' && <TimelineView lang={lang} />}
               {tab === 'hardware' && snapshot && <HardwareView lang={lang} snapshot={snapshot} />}
-              {tab === 'memory' && snapshot && <MemoryView lang={lang} snapshot={snapshot} />}
+              {tab === 'memory' && snapshot && (
+                <MemoryView lang={lang} snapshot={snapshot} refreshTick={refreshTick} />
+              )}
               {tab === 'storage' && snapshot && <StorageNetView lang={lang} snapshot={snapshot} />}
               {tab === 'power' && snapshot && (
                 <PowerPortsView
                   lang={lang}
                   snapshot={snapshot}
+                  connected={connected}
                   timeline24h={timeline24h}
                   onRefresh={pollLive}
                 />
               )}
               {tab === 'processes' && snapshot && (
-                <ProcessesView lang={lang} snapshot={snapshot} onRefresh={pollLive} />
+                <ProcessesView
+                  lang={lang}
+                  snapshot={snapshot}
+                  connected={connected}
+                  onRefresh={pollLive}
+                />
               )}
               {tab === 'settings' && (
                 <SettingsView
                   lang={lang}
                   theme={theme}
-                  snapshot={snapshot}
+                  snapshot={connected ? snapshot : null}
                   onLangChange={setLang}
                   onThemeChange={setTheme}
                   onRefresh={pollLive}

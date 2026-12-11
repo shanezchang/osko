@@ -7,6 +7,7 @@ import type { Lang, LiveSnapshot, MemoryGrowthEntry } from '../types';
 interface Props {
   lang: Lang;
   snapshot: LiveSnapshot;
+  refreshTick: number;
 }
 
 const WINDOWS = [
@@ -16,23 +17,30 @@ const WINDOWS = [
   { label: '24h', hours: 24 },
 ];
 
-export const MemoryView: React.FC<Props> = ({ lang, snapshot }) => {
+export const MemoryView: React.FC<Props> = ({ lang, snapshot, refreshTick }) => {
   const { host } = snapshot;
   const [hours, setHours] = useState(1);
   const [growth, setGrowth] = useState<MemoryGrowthEntry[]>([]);
 
   useEffect(() => {
-    let active = true;
-    api
-      .getMemoryGrowth(hours, 20)
-      .then((res) => {
-        if (active) setGrowth(res);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
+    let cancelled = false;
+    let seq = 0;
+    const load = () => {
+      const reqId = ++seq;
+      api
+        .getMemoryGrowth(hours, 20)
+        .then((res) => {
+          if (!cancelled && reqId === seq) setGrowth(res);
+        })
+        .catch(() => {});
     };
-  }, [hours]);
+    load();
+    const timer = setInterval(load, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hours, refreshTick]);
 
   const usedPct = host.mem_physical > 0 ? (host.mem_used / host.mem_physical) * 100 : 0;
 

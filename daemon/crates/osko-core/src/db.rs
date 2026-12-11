@@ -656,7 +656,9 @@ impl TelemetryDb {
         for h in &missing_hours {
             self.rollup_hour(*h)?;
         }
-        let _ = self.rollup_daily();
+        if !missing_hours.is_empty() {
+            self.rollup_daily()?;
+        }
         Ok(missing_hours.len())
     }
 
@@ -732,9 +734,10 @@ impl TelemetryDb {
     }
 
     pub fn prune(&mut self, now_ts: i64) -> Result<()> {
-        // Ensure all completed hours are permanently archived before pruning minute rows.
+        // Ensure all completed hours are permanently archived before pruning minute rows;
+        // abort pruning if rollup fails so minute history is never lost.
         let current_hour = (now_ts / 3600) * 3600;
-        let _ = self.rollup_pending_hours(current_hour);
+        self.rollup_pending_hours(current_hour)?;
 
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM system_hot WHERE ts < ?1", params![now_ts - HOT_RETENTION_SECS])?;

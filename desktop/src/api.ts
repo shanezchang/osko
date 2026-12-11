@@ -20,8 +20,8 @@ export const api = {
     invoke<IncidentRecord[]>('get_incidents', { hours, limit }),
   getEnergyLedger: (days = 30) => invoke<EnergyLedger>('get_energy_ledger', { days }),
   getCmdlines: (pids: number[]) => invoke<Record<number, string>>('get_cmdlines', { pids }),
-  terminateProcess: (pid: number, force: boolean) =>
-    invoke<void>('terminate_process', { pid, force }),
+  terminateProcess: (pid: number, startedUs: number, force: boolean) =>
+    invoke<void>('terminate_process', { pid, startedUs, force }),
   startDaemon: () => invoke<string>('start_daemon'),
   stopDaemon: () => invoke<string>('stop_daemon'),
 };

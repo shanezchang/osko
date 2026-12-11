@@ -67,3 +67,29 @@ pub fn socket_path() -> PathBuf {
 pub fn lock_path() -> PathBuf {
     data_dir().join("oskod.lock")
 }
+
+/// Returns the default installation root directory (independent of `OSKO_DATA_DIR`).
+pub fn install_root_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.trim().is_empty()
+        {
+            return PathBuf::from(local).join("Osko");
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE")
+            && !profile.trim().is_empty()
+        {
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("Osko");
+        }
+        std::env::temp_dir().join("Osko")
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        data_dir()
+    }
+}

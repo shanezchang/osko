@@ -57,161 +57,305 @@ fn ipc_call(req: &IpcRequest) -> Result<IpcResponse, String> {
     serde_json::from_str::<IpcResponse>(line.trim()).map_err(|e| e.to_string())
 }
 
+async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("worker task failed: {e}"))?
+}
+
 #[tauri::command]
-fn get_live_snapshot() -> Result<LiveSnapshot, String> {
-    match ipc_call(&IpcRequest::Live)? {
+async fn get_live_snapshot() -> Result<LiveSnapshot, String> {
+    run_blocking(|| match ipc_call(&IpcRequest::Live)? {
         IpcResponse::Live { data } => Ok(*data),
         IpcResponse::Error { message } => Err(message),
         other => Err(format!("Unexpected IPC response: {other:?}")),
-    }
-}
-
-#[tauri::command]
-fn get_timeline(hours: f64, max_points: Option<i64>) -> Result<TimelineBundle, String> {
-    let db_path = paths::db_path();
-    let db = TelemetryDb::open_ro(&db_path).map_err(|e| format!("DB open failed: {e}"))?;
-    let to_ts = now_unix_ts();
-    let span_secs = ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
-    let from_ts = to_ts - span_secs;
-    let points = db
-        .query_timeline(from_ts, to_ts, max_points.unwrap_or(240).clamp(30, 600))
-        .map_err(|e| e.to_string())?;
-    let totals = db
-        .query_window_totals(from_ts, to_ts)
-        .map_err(|e| e.to_string())?;
-    let top_apps = db
-        .query_range_top_apps(from_ts, to_ts, 12)
-        .map_err(|e| e.to_string())?;
-    Ok(TimelineBundle {
-        points,
-        totals,
-        top_apps,
-        from_ts,
-        to_ts,
     })
+    .await
 }
 
 #[tauri::command]
-fn get_window_apps(from_ts: i64, to_ts: i64, limit: Option<i64>) -> Result<Vec<RangeAppSummary>, String> {
-    let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-    db.query_range_top_apps(from_ts, to_ts, limit.unwrap_or(15).clamp(1, 50))
-        .map_err(|e| e.to_string())
+async fn get_timeline(hours: f64, max_points: Option<i64>) -> Result<TimelineBundle, String> {
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| format!("DB open failed: {e}"))?;
+        let to_ts = now_unix_ts();
+        let span_secs = ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
+        let from_ts = to_ts - span_secs;
+        let points = db
+            .query_timeline(from_ts, to_ts, max_points.unwrap_or(240).clamp(30, 600))
+            .map_err(|e| e.to_string())?;
+        let totals = db
+            .query_window_totals(from_ts, to_ts)
+            .map_err(|e| e.to_string())?;
+        let top_apps = db
+            .query_range_top_apps(from_ts, to_ts, 12)
+            .map_err(|e| e.to_string())?;
+        Ok(TimelineBundle {
+            points,
+            totals,
+            top_apps,
+            from_ts,
+            to_ts,
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_memory_growth(hours: f64, limit: Option<usize>) -> Result<Vec<MemoryGrowthEntry>, String> {
-    let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-    let to_ts = now_unix_ts();
-    let from_ts = to_ts - ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
-    db.query_memory_growth(from_ts, to_ts, limit.unwrap_or(20).clamp(1, 50))
-        .map_err(|e| e.to_string())
+async fn get_window_apps(
+    from_ts: i64,
+    to_ts: i64,
+    limit: Option<i64>,
+) -> Result<Vec<RangeAppSummary>, String> {
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+        db.query_range_top_apps(from_ts, to_ts, limit.unwrap_or(15).clamp(1, 50))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_incidents(hours: f64, limit: Option<i64>) -> Result<Vec<IncidentRecord>, String> {
-    let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-    let since_ts = now_unix_ts() - ((hours.clamp(1.0, 24.0 * 30.0)) * 3600.0) as i64;
-    db.query_recent_incidents(since_ts, limit.unwrap_or(40).clamp(1, 200))
-        .map_err(|e| e.to_string())
+async fn get_memory_growth(
+    hours: f64,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryGrowthEntry>, String> {
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+        let to_ts = now_unix_ts();
+        let from_ts = to_ts - ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
+        db.query_memory_growth(from_ts, to_ts, limit.unwrap_or(20).clamp(1, 50))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_energy_ledger(days: Option<usize>) -> Result<EnergyLedger, String> {
-    let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-    db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts())
-        .map_err(|e| e.to_string())
+async fn get_incidents(hours: f64, limit: Option<i64>) -> Result<Vec<IncidentRecord>, String> {
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+        let since_ts = now_unix_ts() - ((hours.clamp(1.0, 24.0 * 30.0)) * 3600.0) as i64;
+        db.query_recent_incidents(since_ts, limit.unwrap_or(40).clamp(1, 200))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_cmdlines(pids: Vec<i32>) -> Result<HashMap<i32, String>, String> {
-    match ipc_call(&IpcRequest::Cmdlines { pids })? {
+async fn get_energy_ledger(days: Option<usize>) -> Result<EnergyLedger, String> {
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+        db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts())
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_cmdlines(pids: Vec<i32>) -> Result<HashMap<i32, String>, String> {
+    run_blocking(move || match ipc_call(&IpcRequest::Cmdlines { pids })? {
         IpcResponse::Cmdlines { map } => Ok(map),
         IpcResponse::Error { message } => Err(message),
         other => Err(format!("Unexpected IPC response: {other:?}")),
-    }
+    })
+    .await
 }
 
-#[tauri::command]
-fn terminate_process(pid: i32, force: bool) -> Result<(), String> {
-    if pid <= 4 || pid == std::process::id() as i32 {
-        return Err("Refusing to terminate protected or self PID".into());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut cmd = Command::new("taskkill.exe");
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        if force {
-            cmd.arg("/F");
-        }
-        cmd.args(["/PID", &pid.to_string()]);
-        let out = cmd.output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() {
-                format!("taskkill exited with {}", out.status)
-            } else {
-                err
-            });
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let sig = if force { "-KILL" } else { "-TERM" };
-        let out = Command::new("kill")
-            .args([sig, &pid.to_string()])
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(())
-    }
-}
+#[cfg(target_os = "windows")]
+const PROTECTED_SYSTEM_EXES: &[&str] = &[
+    "system",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "winlogon.exe",
+    "dwm.exe",
+    "fontdrvhost.exe",
+    "explorer.exe",
+    "oskod.exe",
+    "oskoapp.exe",
+];
 
-#[tauri::command]
-fn start_daemon() -> Result<String, String> {
-    #[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
+fn terminate_process_verified_windows(pid: i32, expected_started_us: u64) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        QueryFullProcessImageNameW, TerminateProcess,
+    };
+
+    if let Ok(IpcResponse::Pong { pid: daemon_pid, .. }) = ipc_call(&IpcRequest::Ping)
+        && pid == daemon_pid
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let bin = paths::data_dir().join("bin").join("oskod.exe");
-        if !bin.is_file() {
+        return Err("Refusing to terminate active oskod daemon from process list".into());
+    }
+
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+            0,
+            pid as u32,
+        )
+    };
+    if handle.is_null() {
+        return Err(format!(
+            "Failed to open PID {pid}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    struct HandleGuard(*mut std::ffi::c_void);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _guard = HandleGuard(handle);
+
+    // 1. Verify process image path is not a protected Windows system or Osko process.
+    let mut path_buf = [0u16; 1024];
+    let mut path_len = path_buf.len() as u32;
+    let name_ok = unsafe {
+        QueryFullProcessImageNameW(handle, 0, path_buf.as_mut_ptr(), &mut path_len) != 0
+    };
+    if name_ok && path_len > 0 {
+        let full_path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+        let lower = full_path.to_ascii_lowercase();
+        let file_name = lower.rsplit('\\').next().unwrap_or(&lower);
+        if lower.starts_with(r"c:\windows\system32\")
+            || lower.starts_with(r"c:\windows\syswow64\")
+            || PROTECTED_SYSTEM_EXES.contains(&file_name)
+        {
+            return Err(format!("Refusing to terminate protected process: {file_name}"));
+        }
+    }
+
+    // 2. Verify process creation timestamp against snapshot to prevent PID-reuse mis-kills.
+    if expected_started_us > 0 {
+        let mut create_ft: FILETIME = unsafe { std::mem::zeroed() };
+        let mut exit_ft: FILETIME = unsafe { std::mem::zeroed() };
+        let mut kernel_ft: FILETIME = unsafe { std::mem::zeroed() };
+        let mut user_ft: FILETIME = unsafe { std::mem::zeroed() };
+        let times_ok = unsafe {
+            GetProcessTimes(
+                handle,
+                &mut create_ft,
+                &mut exit_ft,
+                &mut kernel_ft,
+                &mut user_ft,
+            ) != 0
+        };
+        if !times_ok {
+            return Err(format!("Unable to verify start time for PID {pid}"));
+        }
+        let ticks = ((create_ft.dwHighDateTime as u64) << 32) | (create_ft.dwLowDateTime as u64);
+        // Windows FILETIME epoch (1601-01-01) to Unix epoch (1970-01-01) offset in 100ns ticks.
+        const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+        let actual_started_us = ticks.saturating_sub(EPOCH_DIFF_100NS) / 10;
+        let diff_us = actual_started_us.abs_diff(expected_started_us);
+        // Allow up to 2.5s slack for second-granularity rounding from sysinfo.
+        if diff_us > 2_500_000 {
             return Err(format!(
-                "oskod.exe not found at {}. Run scripts/windows/install-daemon.ps1 first.",
-                bin.display()
+                "PID {pid} identity changed (process exited or PID reused); aborting"
             ));
         }
-        Command::new(&bin)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok("Started oskod".into())
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Use LaunchAgent settings on macOS".into())
+
+    // 3. Terminate through the exact verified handle (no TOCTOU race).
+    let term_ok = unsafe { TerminateProcess(handle, 1) != 0 };
+    if !term_ok {
+        return Err(format!(
+            "TerminateProcess failed for PID {pid}: {}",
+            std::io::Error::last_os_error()
+        ));
     }
+    Ok(())
 }
 
 #[tauri::command]
-fn stop_daemon() -> Result<String, String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("taskkill.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["/F", "/IM", "oskod.exe"])
-            .output();
-        Ok("Stopped oskod".into())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Use LaunchAgent settings on macOS".into())
-    }
+async fn terminate_process(pid: i32, started_us: Option<u64>, force: bool) -> Result<(), String> {
+    run_blocking(move || {
+        if pid <= 4 || pid == std::process::id() as i32 {
+            return Err("Refusing to terminate protected or self PID".into());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = force;
+            terminate_process_verified_windows(pid, started_us.unwrap_or(0))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = started_us;
+            let sig = if force { "-KILL" } else { "-TERM" };
+            let out = Command::new("kill")
+                .args([sig, &pid.to_string()])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn start_daemon() -> Result<String, String> {
+    run_blocking(|| {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let bin = paths::install_root_dir().join("bin").join("oskod.exe");
+            if !bin.is_file() {
+                return Err(format!(
+                    "oskod.exe not found at {}. Run scripts/windows/install-daemon.ps1 first.",
+                    bin.display()
+                ));
+            }
+            Command::new(&bin)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            Ok("Started oskod".into())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("Use LaunchAgent settings on macOS".into())
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_daemon() -> Result<String, String> {
+    run_blocking(|| {
+        match ipc_call(&IpcRequest::Shutdown) {
+            Ok(IpcResponse::Pong { pid, .. }) => {
+                // Wait briefly for graceful flush & socket removal
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(150));
+                    if ipc_call(&IpcRequest::Ping).is_err() {
+                        return Ok(format!("Gracefully stopped oskod (#{pid})"));
+                    }
+                }
+                Err(format!("oskod (#{pid}) did not exit within timeout"))
+            }
+            Ok(IpcResponse::Error { message }) => Err(message),
+            Ok(other) => Err(format!("Unexpected shutdown response: {other:?}")),
+            Err(e) => Err(format!("Unable to reach oskod for graceful stop: {e}")),
+        }
+    })
+    .await
 }
 
 fn show_main_window(app: &tauri::AppHandle) {

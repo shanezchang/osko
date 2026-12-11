@@ -7,10 +7,11 @@ import type { AppGroup, Lang, LiveSnapshot } from '../types';
 interface Props {
   lang: Lang;
   snapshot: LiveSnapshot;
+  connected: boolean;
   onRefresh: () => void;
 }
 
-export const ProcessesView: React.FC<Props> = ({ lang, snapshot, onRefresh }) => {
+export const ProcessesView: React.FC<Props> = ({ lang, snapshot, connected, onRefresh }) => {
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState<'cpu' | 'mem' | 'procs'>('mem');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -35,19 +36,34 @@ export const ProcessesView: React.FC<Props> = ({ lang, snapshot, onRefresh }) =>
   const selected: AppGroup | null =
     filtered.find((g) => g.key === selectedKey) ?? filtered[0] ?? null;
 
+  const procIdentitySig = selected
+    ? selected.processes
+        .slice(0, 20)
+        .map((p) => `${p.pid}:${p.started_us}`)
+        .join(',')
+    : '';
+
   useEffect(() => {
-    if (!selected) return;
+    setCmdlines({});
+    if (!selected || !connected || !procIdentitySig) return;
     const pids = selected.processes.slice(0, 20).map((p) => p.pid);
     if (pids.length === 0) return;
+    let cancelled = false;
     api
       .getCmdlines(pids)
-      .then(setCmdlines)
+      .then((res) => {
+        if (!cancelled) setCmdlines(res);
+      })
       .catch(() => {});
-  }, [selected?.key]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.key, procIdentitySig, connected]);
 
-  const killPid = async (pid: number, force: boolean) => {
+  const killPid = async (pid: number, startedUs: number, force: boolean) => {
+    if (!connected) return;
     try {
-      await api.terminateProcess(pid, force);
+      await api.terminateProcess(pid, startedUs, force);
       setTimeout(onRefresh, 400);
     } catch {
       // ignored
@@ -181,10 +197,10 @@ export const ProcessesView: React.FC<Props> = ({ lang, snapshot, onRefresh }) =>
                     <div className="flex items-center gap-2 font-mono-num">
                       <span>{(p.cpu_pct ?? 0).toFixed(1)}%</span>
                       <span>{fmtBytes(p.mem_bytes ?? 0)}</span>
-                      {selected.can_terminate && (
+                      {selected.can_terminate && connected && (
                         <button
                           type="button"
-                          onClick={() => killPid(p.pid, true)}
+                          onClick={() => killPid(p.pid, p.started_us, true)}
                           title={t(lang, 'Force Quit Process', '强制结束进程')}
                           className="cursor-pointer hover:opacity-75"
                           style={{ color: 'var(--vermilion)' }}

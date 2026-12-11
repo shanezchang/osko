@@ -23,7 +23,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::System::Memory::{
-    FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    VirtualQuery,
 };
 use windows_sys::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCloseQuery,
@@ -264,53 +265,72 @@ fn read_hwinfo_shared_memory() -> ExternalSensorBridge {
     }
 
     unsafe {
-        let base = view.Value as *const u8;
-        let hdr = ptr::read_unaligned(base as *const HwInfoHeader);
-        // 'HWiS' = 0x53695748
-        if hdr.dw_signature == 0x5369_5748
-            && hdr.dw_size_of_reading_element as usize >= std::mem::size_of::<HwInfoReading>()
-            && hdr.dw_num_reading_elements <= 4096
-        {
+        let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        let qlen = VirtualQuery(
+            view.Value,
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        );
+        let region_size = if qlen > 0 { mbi.RegionSize } else { 0 };
+        let hdr_size = std::mem::size_of::<HwInfoHeader>();
+        let reading_size = std::mem::size_of::<HwInfoReading>();
+
+        if region_size >= hdr_size {
+            let base = view.Value as *const u8;
+            let hdr = ptr::read_unaligned(base as *const HwInfoHeader);
             let offset = hdr.dw_offset_of_reading_section as usize;
             let stride = hdr.dw_size_of_reading_element as usize;
             let count = hdr.dw_num_reading_elements as usize;
-            let mut fan_idx = 0u32;
-            for i in 0..count {
-                let elem_ptr = base.add(offset + i * stride) as *const HwInfoReading;
-                let r = ptr::read_unaligned(elem_ptr);
-                let val = r.value;
-                if !val.is_finite() {
-                    continue;
-                }
-                let label = cstr_bytes(&r.sz_label_orig);
-                let lower = label.to_ascii_lowercase();
-                match r.t_reading {
-                    1 => {
-                        if out.cpu_temp_c.is_none()
-                            && (lower.contains("cpu (tctl/tdie)")
-                                || lower.contains("cpu package")
-                                || lower == "cpu die (average)")
-                            && (10.0..=125.0).contains(&val)
-                        {
-                            out.cpu_temp_c = Some(val);
-                        } else if out.ssd_temp_c.is_none()
-                            && (lower.contains("drive temperature") || lower.contains("nvme"))
-                            && (5.0..=100.0).contains(&val)
-                        {
-                            out.ssd_temp_c = Some(val);
+            let total_end = count
+                .checked_mul(stride)
+                .and_then(|bytes| offset.checked_add(bytes));
+
+            // 'HWiS' = 0x53695748; verify header version and full bounds inside mapped region.
+            if hdr.dw_signature == 0x5369_5748
+                && hdr.dw_version >= 1
+                && stride >= reading_size
+                && count <= 4096
+                && let Some(end) = total_end
+                && end <= region_size
+            {
+                let mut fan_idx = 0u32;
+                for i in 0..count {
+                    let elem_ptr = base.add(offset + i * stride) as *const HwInfoReading;
+                    let r = ptr::read_unaligned(elem_ptr);
+                    let val = r.value;
+                    if !val.is_finite() {
+                        continue;
+                    }
+                    let label = cstr_bytes(&r.sz_label_orig);
+                    let lower = label.to_ascii_lowercase();
+                    match r.t_reading {
+                        1 => {
+                            if out.cpu_temp_c.is_none()
+                                && (lower.contains("cpu (tctl/tdie)")
+                                    || lower.contains("cpu package")
+                                    || lower == "cpu die (average)")
+                                && (10.0..=125.0).contains(&val)
+                            {
+                                out.cpu_temp_c = Some(val);
+                            } else if out.ssd_temp_c.is_none()
+                                && (lower.contains("drive temperature") || lower.contains("nvme"))
+                                && (5.0..=100.0).contains(&val)
+                            {
+                                out.ssd_temp_c = Some(val);
+                            }
                         }
+                        3 if (0.0..=12_000.0).contains(&val) && out.fans.len() < 8 => {
+                            out.fans.push(FanInfo {
+                                index: fan_idx,
+                                name: label,
+                                rpm: val,
+                                min_rpm: 0.0,
+                                max_rpm: 3000.0,
+                            });
+                            fan_idx += 1;
+                        }
+                        _ => {}
                     }
-                    3 if (0.0..=12_000.0).contains(&val) && out.fans.len() < 8 => {
-                        out.fans.push(FanInfo {
-                            index: fan_idx,
-                            name: label,
-                            rpm: val,
-                            min_rpm: 0.0,
-                            max_rpm: 3000.0,
-                        });
-                        fan_idx += 1;
-                    }
-                    _ => {}
                 }
             }
         }
@@ -507,8 +527,11 @@ fn scan_tcp_table_v4(map: &mut HashMap<i32, BTreeSet<u16>>) {
     if first != ERROR_INSUFFICIENT_BUFFER || size == 0 {
         return;
     }
-    let mut buf = vec![0u8; size as usize + 64];
-    let mut actual_size = buf.len() as u32;
+    // 4-byte aligned backing buffer for Win32 MIB_TCPTABLE_OWNER_PID
+    let alloc_bytes = (size as usize).saturating_add(64);
+    let mut buf = vec![0u32; alloc_bytes.div_ceil(4)];
+    let buf_bytes = buf.len() * 4;
+    let mut actual_size = buf_bytes as u32;
     let status = unsafe {
         GetExtendedTcpTable(
             buf.as_mut_ptr() as *mut _,
@@ -522,15 +545,27 @@ fn scan_tcp_table_v4(map: &mut HashMap<i32, BTreeSet<u16>>) {
     if status != 0 {
         return;
     }
-    let table = unsafe { &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID) };
-    let count = table.dwNumEntries as usize;
-    let header_bytes = std::mem::size_of::<u32>();
-    let row_bytes = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
-    if header_bytes + count.saturating_mul(row_bytes) > buf.len() {
+    let valid_bytes = (actual_size as usize).min(buf_bytes);
+    let header_bytes = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+    if valid_bytes < header_bytes {
         return;
     }
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), count) };
-    for row in rows {
+    let base = buf.as_ptr() as *const u8;
+    let count = unsafe { ptr::read_unaligned(base as *const u32) } as usize;
+    let row_bytes = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+    let Some(needed) = count
+        .checked_mul(row_bytes)
+        .and_then(|b| header_bytes.checked_add(b))
+    else {
+        return;
+    };
+    if needed > valid_bytes {
+        return;
+    }
+    for i in 0..count {
+        let row = unsafe {
+            ptr::read_unaligned(base.add(header_bytes + i * row_bytes) as *const MIB_TCPROW_OWNER_PID)
+        };
         let port = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
         if port > 0 {
             map.entry(row.dwOwningPid as i32).or_default().insert(port);
@@ -553,8 +588,11 @@ fn scan_tcp_table_v6(map: &mut HashMap<i32, BTreeSet<u16>>) {
     if first != ERROR_INSUFFICIENT_BUFFER || size == 0 {
         return;
     }
-    let mut buf = vec![0u8; size as usize + 64];
-    let mut actual_size = buf.len() as u32;
+    // 4-byte aligned backing buffer for Win32 MIB_TCP6TABLE_OWNER_PID
+    let alloc_bytes = (size as usize).saturating_add(64);
+    let mut buf = vec![0u32; alloc_bytes.div_ceil(4)];
+    let buf_bytes = buf.len() * 4;
+    let mut actual_size = buf_bytes as u32;
     let status = unsafe {
         GetExtendedTcpTable(
             buf.as_mut_ptr() as *mut _,
@@ -568,15 +606,27 @@ fn scan_tcp_table_v6(map: &mut HashMap<i32, BTreeSet<u16>>) {
     if status != 0 {
         return;
     }
-    let table = unsafe { &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID) };
-    let count = table.dwNumEntries as usize;
-    let header_bytes = std::mem::size_of::<u32>();
-    let row_bytes = std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>();
-    if header_bytes + count.saturating_mul(row_bytes) > buf.len() {
+    let valid_bytes = (actual_size as usize).min(buf_bytes);
+    let header_bytes = std::mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+    if valid_bytes < header_bytes {
         return;
     }
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), count) };
-    for row in rows {
+    let base = buf.as_ptr() as *const u8;
+    let count = unsafe { ptr::read_unaligned(base as *const u32) } as usize;
+    let row_bytes = std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>();
+    let Some(needed) = count
+        .checked_mul(row_bytes)
+        .and_then(|b| header_bytes.checked_add(b))
+    else {
+        return;
+    };
+    if needed > valid_bytes {
+        return;
+    }
+    for i in 0..count {
+        let row = unsafe {
+            ptr::read_unaligned(base.add(header_bytes + i * row_bytes) as *const MIB_TCP6ROW_OWNER_PID)
+        };
         let port = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
         if port > 0 {
             map.entry(row.dwOwningPid as i32).or_default().insert(port);
@@ -995,8 +1045,12 @@ impl CollectorEngine {
                 || lower.contains("tun")
                 || lower.contains("tap")
                 || lower.contains("openvpn");
-            if is_vpn && (data.total_received() > 0 || data.total_transmitted() > 0) {
-                vpn_active = true;
+            if is_vpn {
+                if data.total_received() > 0 || data.total_transmitted() > 0 {
+                    vpn_active = true;
+                }
+                // Do not double-count virtual tunnel traffic alongside the underlying physical NIC.
+                continue;
             }
             if lower.contains("loopback") || lower.contains("vethernet") {
                 continue;
@@ -1394,7 +1448,7 @@ fn probe_hardware_profile(sys: &System, nvml: Option<&NvmlReader>) -> HardwarePr
         mem_physical_bytes: sys.total_memory(),
         boot_ts,
         disk_model: probe_primary_disk_model().unwrap_or_else(|| "NVMe / Local Storage".into()),
-        disk_smart_status: "Healthy".into(),
+        disk_smart_status: "Unknown".into(),
         adapter_name: None,
         adapter_watts: None,
     }

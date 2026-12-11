@@ -358,6 +358,7 @@ pub enum IpcRequest {
     Health,
     Cmdlines { pids: Vec<i32> },
     Ping,
+    Shutdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

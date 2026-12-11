@@ -8,6 +8,7 @@ import type { EnergyLedger, Lang, LiveSnapshot, TimelineBundle } from '../types'
 interface Props {
   lang: Lang;
   snapshot: LiveSnapshot;
+  connected: boolean;
   timeline24h: TimelineBundle | null;
   onRefresh: () => void;
 }
@@ -19,13 +20,21 @@ function estWallKwh(coreWh: number, activeSecs: number): number {
   return (coreWh + boardWh) / 0.87 / 1000.0;
 }
 
-export const PowerPortsView: React.FC<Props> = ({ lang, snapshot, timeline24h, onRefresh }) => {
+export const PowerPortsView: React.FC<Props> = ({
+  lang,
+  snapshot,
+  connected,
+  timeline24h,
+  onRefresh,
+}) => {
   const { host, dev_services } = snapshot;
   const [filter, setFilter] = useState<string>('all');
   const [ledgerMode, setLedgerMode] = useState<'daily' | 'monthly'>('daily');
   const [tariff, setTariff] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('osko.tariff'));
-    return Number.isFinite(saved) && saved > 0 ? saved : 0.55;
+    const raw = localStorage.getItem('osko.tariff');
+    if (raw == null || raw === '') return 0.55;
+    const saved = Number(raw);
+    return Number.isFinite(saved) && saved >= 0 && saved <= 10 ? saved : 0.55;
   });
   const [ledger, setLedger] = useState<EnergyLedger | null>(null);
   const [stoppingPid, setStoppingPid] = useState<number | null>(null);
@@ -62,10 +71,11 @@ export const PowerPortsView: React.FC<Props> = ({ lang, snapshot, timeline24h, o
     return svc.runtime === filter;
   });
 
-  const handleStop = async (pid: number) => {
+  const handleStop = async (pid: number, startedUs: number) => {
+    if (!connected) return;
     setStoppingPid(pid);
     try {
-      await api.terminateProcess(pid, false);
+      await api.terminateProcess(pid, startedUs, false);
       setTimeout(onRefresh, 500);
     } catch {
       // ignored
@@ -183,10 +193,20 @@ export const PowerPortsView: React.FC<Props> = ({ lang, snapshot, timeline24h, o
               <input
                 type="number"
                 step="0.05"
-                min="0.1"
-                max="5"
+                min="0"
+                max="10"
                 value={tariff}
-                onChange={(e) => setTariff(Number(e.target.value) || 0.55)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '') {
+                    setTariff(0);
+                    return;
+                  }
+                  const parsed = Number(val);
+                  if (Number.isFinite(parsed)) {
+                    setTariff(Math.max(0, Math.min(10, parsed)));
+                  }
+                }}
                 className="w-16 px-1.5 py-0.5 rounded text-right"
                 style={{
                   backgroundColor: 'var(--surface)',
@@ -355,9 +375,9 @@ export const PowerPortsView: React.FC<Props> = ({ lang, snapshot, timeline24h, o
                   <td className="py-2 text-right">
                     <button
                       type="button"
-                      disabled={stoppingPid === svc.pid}
-                      onClick={() => handleStop(svc.pid)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer hover:opacity-80"
+                      disabled={!connected || stoppingPid === svc.pid}
+                      onClick={() => handleStop(svc.pid, svc.started_us)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] cursor-pointer hover:opacity-80 disabled:opacity-40 disabled:cursor-not-allowed"
                       style={{ backgroundColor: 'var(--vermilion-soft)', color: 'var(--vermilion)' }}
                     >
                       <Square className="w-2.5 h-2.5" />

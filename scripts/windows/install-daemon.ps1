@@ -30,8 +30,11 @@ if (-not (Test-Path $oskodSrc) -or -not (Test-Path $oskoSrc)) {
     throw "Release binaries not found in $daemonDir\target\release"
 }
 
-Write-Host "[osko] Stopping any existing oskod process..." -ForegroundColor Cyan
-Get-Process -Name 'oskod' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Host "[osko] Stopping existing oskod installed at $binDir..." -ForegroundColor Cyan
+$installedOskod = Join-Path $binDir 'oskod.exe'
+Get-CimInstance Win32_Process -Filter "Name='oskod.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -eq $installedOskod } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 400
 
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
@@ -43,13 +46,14 @@ if (Test-Path $localCliDir) {
     Write-Host "[osko] Installed CLI to $localCliDir\osko.exe" -ForegroundColor Green
 }
 
-$installedOskod = Join-Path $binDir 'oskod.exe'
 $vbsLauncher = Join-Path $binDir 'start-oskod-hidden.vbs'
 $vbsBody = @"
 Set WshShell = CreateObject("WScript.Shell")
-WshShell.Run """$installedOskod""", 0, False
+rc = WshShell.Run("""$installedOskod""", 0, True)
+WScript.Quit rc
 "@
-Set-Content -Path $vbsLauncher -Value $vbsBody -Encoding ASCII
+# UTF-16LE with BOM preserves non-ASCII (e.g. Chinese) user profile paths in WSH.
+Set-Content -Path $vbsLauncher -Value $vbsBody -Encoding Unicode
 
 if (-not $NoAutoStart) {
     Write-Host "[osko] Registering user-level logon task '$taskName'..." -ForegroundColor Cyan
