@@ -10,6 +10,9 @@ import {
   SITE_ORIGIN,
   SOURCE_COMMAND,
   VERSION,
+  WIN_SETUP_URL,
+  WIN_SOURCE_COMMAND,
+  WIN_ZIP_URL,
   ZIP_URL,
 } from "./content.mjs";
 
@@ -61,7 +64,7 @@ function renderPage(t) {
     name: "Osko",
     url: SITE_ORIGIN + t.path,
     applicationCategory: "UtilitiesApplication",
-    operatingSystem: "macOS 26+ (Apple Silicon)",
+    operatingSystem: "macOS 26+ (Apple Silicon), Windows 10/11 (x64)",
     softwareVersion: VERSION,
     description: t.description,
     isAccessibleForFree: true,
@@ -153,6 +156,7 @@ function renderPage(t) {
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="${DMG_URL}" data-primary-cta>${escapeHtml(t.hero.primaryCta)}</a>
+          <a class="btn btn-secondary" href="${WIN_SETUP_URL}">${escapeHtml(t.hero.winCta)}</a>
           <a class="btn btn-secondary" href="#install">${escapeHtml(t.hero.secondaryCta)}</a>
         </div>
         <p class="hero-meta tabular">${escapeHtml(t.hero.requirements)}</p>
@@ -416,17 +420,39 @@ function renderPage(t) {
         </div>
 
         <div class="install-col">
-          <h3>${escapeHtml(t.install.sourceTitle)}</h3>
-          <p>${escapeHtml(t.install.sourceBody)}</p>
-          <div class="code-strip">
-            <pre><code>${escapeHtml(SOURCE_COMMAND)}</code></pre>
-            <button
-              type="button"
-              class="copy-btn copy-btn--light"
-              data-copy-text="${escapeHtml(SOURCE_COMMAND)}"
-              data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-              data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-            >${escapeHtml(t.architecture.copyLabel)}</button>
+          <h3>${escapeHtml(t.install.winTitle)}</h3>
+          <p>${escapeHtml(t.install.winBody)}</p>
+          <div>
+            <a class="btn btn-primary" href="${WIN_SETUP_URL}">${escapeHtml(t.install.winButton)}</a>
+          </div>
+          <div class="install-links">
+            <a href="${WIN_ZIP_URL}">${escapeHtml(t.install.winZipLink)}</a>
+            <span>·</span>
+            <a href="${CHECKSUM_URL}">${escapeHtml(t.install.shaLink)}</a>
+          </div>
+          <div class="gatekeeper-note">
+            <strong>${escapeHtml(t.install.sourceTitle)}</strong>
+            <p>${escapeHtml(t.install.sourceBody)}</p>
+            <div class="code-strip">
+              <pre><code>${escapeHtml(SOURCE_COMMAND)}</code></pre>
+              <button
+                type="button"
+                class="copy-btn copy-btn--light"
+                data-copy-text="${escapeHtml(SOURCE_COMMAND)}"
+                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
+                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
+              >${escapeHtml(t.architecture.copyLabel)}</button>
+            </div>
+            <div class="code-strip">
+              <pre><code>${escapeHtml(WIN_SOURCE_COMMAND)}</code></pre>
+              <button
+                type="button"
+                class="copy-btn copy-btn--light"
+                data-copy-text="${escapeHtml(WIN_SOURCE_COMMAND)}"
+                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
+                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
+              >${escapeHtml(t.architecture.copyLabel)}</button>
+            </div>
           </div>
           <p class="uninstall-note">${escapeHtml(t.install.uninstallNote)}</p>
         </div>

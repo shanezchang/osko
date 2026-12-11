@@ -1,12 +1,14 @@
 export const SITE_ORIGIN = new URL(
   process.env.SITE_URL || "https://osko-mac.vercel.app",
 ).origin;
-export const VERSION = "1.3.1";
+export const VERSION = "1.4.0";
 export const TAG = `v${VERSION}`;
 export const REPO_URL = "https://github.com/shanezchang/osko";
 export const RELEASE_PAGE = `${REPO_URL}/releases/tag/${TAG}`;
 export const DMG_URL = `${REPO_URL}/releases/download/${TAG}/Osko-${TAG}-arm64.dmg`;
 export const ZIP_URL = `${REPO_URL}/releases/download/${TAG}/Osko-${TAG}-arm64.zip`;
+export const WIN_SETUP_URL = `${REPO_URL}/releases/download/${TAG}/Osko-${TAG}-windows-x64-setup.exe`;
+export const WIN_ZIP_URL = `${REPO_URL}/releases/download/${TAG}/Osko-${TAG}-windows-x64-portable.zip`;
 export const CHECKSUM_URL = `${REPO_URL}/releases/download/${TAG}/SHA256SUMS.txt`;
 export const DESIGN_DOC_URL = `${REPO_URL}/blob/main/PRODUCT.md`;
 export const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
@@ -14,6 +16,11 @@ export const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
 export const SOURCE_COMMAND = `git clone ${REPO_URL}.git
 cd osko
 ./scripts/install-app.sh`;
+
+export const WIN_SOURCE_COMMAND = `git clone ${REPO_URL}.git
+cd osko
+powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\windows\\install-daemon.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\windows\\install-app.ps1 -Launch`;
 
 export const GATEKEEPER_COMMAND =
   "xattr -dr com.apple.quarantine /Applications/Osko.app";
@@ -68,6 +75,16 @@ Docker Desktop               3.73 GiB    3.85 GiB   +118.0 MiB       56%`,
 48240    cargo-watch      rust      248.0 MiB          :8080  ~/Projects/osko/daemon
 41112    redis-server     db        124.0 MiB          :6379  /data`,
     },
+    energy: {
+      cmd: "osko energy --tariff 0.55",
+      label: "energy",
+      output: `Permanent Energy Ledger (never expires · tariff ¥0.55/kWh)
+──────────────────────────────────────────────────────────────────────────────
+Today:      642.4 Wh core · est. wall 1.124 kWh (¥0.62) · active 7h 18m
+Month:     8420.5 Wh core · est. wall 14.860 kWh (¥8.17) · active 4d 3h
+Year:     42180.0 Wh core · est. wall 74.310 kWh (¥40.87) · active 21d 9h
+All-Time: 42180.0 Wh core · est. wall 74.310 kWh (¥40.87) · peak 318.4 W`,
+    },
   },
   zh: {
     status: {
@@ -118,6 +135,16 @@ Docker Desktop               3.73 GiB    3.85 GiB   +118.0 MiB       56%`,
 48240    cargo-watch      rust      248.0 MiB          :8080  ~/Projects/osko/daemon
 41112    redis-server     db        124.0 MiB          :6379  /data`,
     },
+    energy: {
+      cmd: "osko energy --tariff 0.55 --lang zh",
+      label: "energy",
+      output: `永久能耗与电费账单（永不过期 · 电价 ¥0.55/度）
+──────────────────────────────────────────────────────────────────────────────
+今日累计:   642.4 Wh 核心 · 估算墙插 1.124 度 (¥0.62) · 记录时长 7h 18m
+本月累计:  8420.5 Wh 核心 · 估算墙插 14.860 度 (¥8.17) · 记录时长 4d 3h
+今年累计: 42180.0 Wh 核心 · 估算墙插 74.310 度 (¥40.87) · 记录时长 21d 9h
+历史总计: 42180.0 Wh 核心 · 估算墙插 74.310 度 (¥40.87) · 历史峰值 318.4 W`,
+    },
   },
 };
 
@@ -131,10 +158,10 @@ export const LOCALES = {
     altLabel: "中文",
     selfLabel: "EN",
     skip: "Skip to content",
-    title: "Osko — Persistent Telemetry & Load Diagnostics for Apple Silicon",
+    title: "Osko — Persistent Hardware Telemetry & Energy Diagnostics for macOS & Windows",
     description:
-      "Unprivileged Rust background daemon (~9 MB RAM, 3-tier SQLite WAL) and native macOS 26 Liquid Glass workbench for Apple Silicon vitals, 4-track timelines, and memory growth tracking.",
-    specLine: `macOS 26+ · Apple Silicon · ${TAG}`,
+      "Unprivileged Rust background daemon (~9–12 MB RAM, permanent SQLite WAL) with native macOS 26 Liquid Glass and Windows 11 Tauri v2 clients for CPU/GPU power, 4-track timelines, and memory leak tracking.",
+    specLine: `macOS 26+ · Windows 11 · ${TAG}`,
     nav: [
       { href: "#plates", label: "Screens" },
       { href: "#architecture", label: "Architecture" },
@@ -143,12 +170,13 @@ export const LOCALES = {
     ],
     githubLabel: "GitHub",
     hero: {
-      title: "Persistent telemetry for Apple Silicon.",
-      lead: "Activity Monitor only sees what happens after you open it. Osko records continuously in a ~9 MB Rust daemon so you can rewind CPU spikes, thermal throttles, and memory leaks on macOS 26+.",
-      proof: "~9 MB RAM daemon · <0.5% idle CPU · 30 days SQLite WAL history",
-      primaryCta: `Download Osko ${TAG} (.dmg)`,
+      title: "Persistent hardware telemetry for macOS & Windows.",
+      lead: "System monitors only see what happens after you open them. Osko records continuously in a ~10 MB Rust daemon so you can rewind CPU spikes, GPU/CPU power draw, and memory leaks across macOS 26+ and Windows 11.",
+      proof: "~10 MB RAM daemon · <0.5% idle CPU · Permanent SQLite WAL energy & load history",
+      primaryCta: `macOS ${TAG} (.dmg)`,
+      winCta: `Windows ${TAG} (.exe)`,
       secondaryCta: "Install from source",
-      requirements: "Apple Silicon (M1–M4) · macOS 26.0+ · MIT License · Free & Open Source",
+      requirements: "Apple Silicon (macOS 26+) · Windows 10/11 (x64) · MIT License · Free & Open Source",
       lightLabel: "Light",
       darkLabel: "Dark",
       sampleBadge: `Captured from Osko ${TAG} on macOS 26 (sanitized workstation sample)`,
@@ -195,18 +223,18 @@ export const LOCALES = {
         },
         {
           label: "Retention Strata",
-          value: "5s / 1m / 1h · 30 days",
-          detail: "3-tier SQLite WAL: 25m hot (5s), 48h minute, 30d hourly, plus 14d anomaly records.",
+          value: "5s / 1m · Permanent 1h & Daily",
+          detail: "SQLite WAL: 25m hot (5s), 48h minute, plus non-expiring hourly, daily energy ledger & incidents.",
         },
         {
-          label: "Silicon Sensors",
-          value: "E/P Cores · 4-Zone SMC",
-          detail: "Per-core clusters, GPU Device/Renderer/Tiler & VRAM, CPU/GPU/SSD/Battery temp & fans.",
+          label: "Hardware Sensors",
+          value: "AppleSMC · PDH RAPL · NVML",
+          detail: "macOS E/P clusters & 4-zone SMC; Windows CPU RAPL wattage/Wh, NVIDIA NVML & HWiNFO bridge.",
         },
         {
-          label: "Native Client",
-          value: "macOS 26 Liquid Glass",
-          detail: "Read-only SwiftUI workbench + AppKit NSStatusBar popover. English default, instant 中文 switch.",
+          label: "Desktop Clients",
+          value: "macOS SwiftUI · Win Tauri v2",
+          detail: "Read-only SQLite + local socket clients with tray/menu bar, Light/Dark & instant EN / 中文 switch.",
         },
       ],
     },
@@ -248,26 +276,26 @@ export const LOCALES = {
       rows: [
         [
           "oskod daemon",
-          "Rust + C FFI LaunchAgent",
-          "Samples CPU clusters, VM memory, GPU, AppleSMC, I/O, processes & TCP listeners; detects incidents",
-          "~8–16 MB RSS · 0.1–0.5% CPU",
+          "Rust (macOS C FFI / Windows Win32)",
+          "Samples CPU, memory, GPU, AppleSMC / PDH RAPL / NVML, I/O, processes & TCP listeners; detects incidents",
+          "~9–16 MB RSS · <0.8% CPU",
         ],
         [
           "telemetry.sqlite",
-          "3-tier SQLite WAL",
-          "Stores hot (5s / 25m), minute (1m / 48h), hour (1h / 30d), and incidents (14d) locally",
-          "~1–10 MB on disk",
+          "Permanent SQLite WAL",
+          "Stores hot (5s / 25m), minute (1m / 48h), and permanent hourly, daily energy ledger & incidents locally",
+          "~2–15 MB on disk",
         ],
         [
-          "Osko.app",
-          "Swift 6.2 · macOS 26 SwiftUI",
-          "Native Liquid Glass workbench, bilingual UI (EN / 简体中文), safe process actions & menu bar popover",
+          "Desktop Client",
+          "SwiftUI (macOS) · Tauri v2 (Win)",
+          "Native macOS 26 Liquid Glass & Windows 11 workbench, EN / 简体中文, safe process controls & tray",
           "0 GPU when closed",
         ],
         [
           "osko CLI",
           "Rust binary",
-          "Terminal status, why, top, leaks, and dev commands with --json and --lang en|zh",
+          "Terminal status, energy, why, top, leaks, and dev commands with --json and --lang en|zh",
           "On-demand",
         ],
       ],
@@ -278,20 +306,24 @@ export const LOCALES = {
     },
     install: {
       heading: "Install Osko",
-      dmgTitle: `Prebuilt DMG (${TAG})`,
-      dmgBody: "Download the Apple Silicon (arm64) disk image, drag Osko.app into Applications, and enable the background daemon in Settings.",
+      dmgTitle: `macOS 26+ · Apple Silicon (${TAG})`,
+      dmgBody: "Download the Apple Silicon (arm64) disk image, drag Osko.app into Applications, and enable the background LaunchAgent in Settings.",
       dmgButton: `Download Osko-${TAG}-arm64.dmg`,
       zipLink: `ZIP archive (.zip)`,
       shaLink: "SHA256SUMS.txt",
       gatekeeperTitle: "Ad-hoc signed build note",
       gatekeeperBody: "Osko.app is locally ad-hoc signed without an Apple Developer ID. If Gatekeeper blocks first launch on macOS 26, allow it in System Settings → Privacy & Security → Open Anyway, or clear the quarantine attribute:",
+      winTitle: `Windows 10/11 · x64 (${TAG})`,
+      winBody: "Download the NSIS installer (with bundled oskod & osko CLI) or the self-contained portable ZIP. Runs completely unprivileged via a user-level logon task.",
+      winButton: `Download Osko-${TAG}-windows-x64-setup.exe`,
+      winZipLink: "Portable ZIP (.zip)",
       sourceTitle: "Build & install from source",
-      sourceBody: "Requires macOS 26+ on Apple Silicon, Xcode 26+ (Swift 6.2), and Rust stable. Compiles release binaries, installs /Applications/Osko.app, and registers the LaunchAgent:",
-      uninstallNote: "Uninstall anytime with ./scripts/uninstall-daemon.sh (preserves SQLite history unless --purge-data is passed).",
+      sourceBody: "macOS (Apple Silicon + Xcode 26 + Rust) or Windows (Rust + pnpm):",
+      uninstallNote: "macOS: ./scripts/uninstall-daemon.sh · Windows: .\\scripts\\windows\\uninstall-daemon.ps1 (preserves SQLite history by default).",
     },
     footer: {
-      tagline: "Local-first Apple Silicon telemetry. Zero accounts, zero cloud upload.",
-      privacy: "Osko.app sends zero telemetry off your Mac. This website uses cookie-free Vercel Web Analytics strictly on public / and /zh/ pages, honoring Do Not Track and Global Privacy Control.",
+      tagline: "Local-first macOS & Windows hardware telemetry. Zero accounts, zero cloud upload.",
+      privacy: "Osko sends zero telemetry off your device. This website uses cookie-free Vercel Web Analytics strictly on public / and /zh/ pages, honoring Do Not Track and Global Privacy Control.",
       links: [
         { label: "GitHub Repository", href: REPO_URL },
         { label: `Release ${TAG}`, href: RELEASE_PAGE },
@@ -309,10 +341,10 @@ export const LOCALES = {
     altLabel: "EN",
     selfLabel: "中文",
     skip: "跳到正文",
-    title: "Osko — 面向 Apple Silicon 的持续遥测与历史负载诊断",
+    title: "Osko — 面向 macOS 与 Windows 的持续硬件遥测与永久能耗诊断",
     description:
-      "基于免提权 Rust 后台守护进程（~9 MB 内存、三层 SQLite WAL）与 macOS 26 原生 Liquid Glass 桌面端的 Apple Silicon 硬件遥测、四轨时间轴与内存增长追踪工具。",
-    specLine: `macOS 26+ · Apple Silicon · ${TAG}`,
+      "基于免提权 Rust 后台守护进程（~10 MB 内存、永久 SQLite WAL）与 macOS 26 原生 Liquid Glass / Windows 11 Tauri v2 桌面端的硬件功耗、四轨时间轴与内存增长追踪工具。",
+    specLine: `macOS 26+ · Windows 11 · ${TAG}`,
     nav: [
       { href: "#plates", label: "界面预览" },
       { href: "#architecture", label: "分离架构" },
@@ -321,12 +353,13 @@ export const LOCALES = {
     ],
     githubLabel: "GitHub",
     hero: {
-      title: "面向 Apple Silicon 的持续遥测工作台。",
-      lead: "活动监视器只能看到打开之后的瞬间。Osko 通过约 9 MB 内存的 Rust 常驻后台持续落库，让你随时回看卡顿、温控降频与内存持续增长的完整现场。",
-      proof: "~9 MB 常驻后台 · <0.5% 稳态 CPU · 30 天 SQLite WAL 历史",
-      primaryCta: `下载 Osko ${TAG} (.dmg)`,
+      title: "面向 macOS 与 Windows 的持续硬件遥测工作台。",
+      lead: "系统监视器只能看到打开之后的瞬间。Osko 通过约 10 MB 内存的 Rust 常驻后台持续落库，让你在 macOS 26+ 与 Windows 11 上随时回看卡顿、CPU/GPU 功耗账单与内存持续增长现场。",
+      proof: "~10 MB 常驻后台 · <0.5% 稳态 CPU · 永久 SQLite WAL 能耗与负载历史",
+      primaryCta: `macOS ${TAG} (.dmg)`,
+      winCta: `Windows ${TAG} (.exe)`,
       secondaryCta: "从源码编译安装",
-      requirements: "仅支持 Apple Silicon (M1–M4) · macOS 26.0+ · MIT 开源协议 · 免费",
+      requirements: "Apple Silicon (macOS 26+) · Windows 10/11 (x64) · MIT 开源协议 · 免费",
       lightLabel: "浅色",
       darkLabel: "深色",
       sampleBadge: `截取自 macOS 26 实机运行的 Osko ${TAG}（脱敏工作站样例）`,
@@ -372,19 +405,19 @@ export const LOCALES = {
           detail: "免提权 Rust + C FFI LaunchAgent（oskod），关掉主窗口依然静默采集落库。",
         },
         {
-          label: "三层留存",
-          value: "5s / 1m / 1h · 30 天",
-          detail: "SQLite WAL 自动归档：25 分钟高频（5s）、48 小时分钟级、30 天小时级与 14 天异常记录。",
+          label: "永久留存",
+          value: "5s / 1m · 小时与日账单永久",
+          detail: "SQLite WAL 自动归档：25 分钟高频、48 小时分钟级，小时历史、每日耗电账单与异常记录永不过期。",
         },
         {
-          label: "芯片传感器",
-          value: "E/P 每核 · 四区 SMC",
-          detail: "E/P 分簇每核、GPU 三管线与显存、CPU/GPU/SSD/电池四区温度及双风扇转速。",
+          label: "硬件传感器",
+          value: "AppleSMC · PDH RAPL · NVML",
+          detail: "macOS E/P 分簇与四区 SMC；Windows 免提权 CPU RAPL 瓦数/度数、NVIDIA NVML 与 HWiNFO 桥接。",
         },
         {
-          label: "原生桌面端",
-          value: "macOS 26 液态玻璃",
-          detail: "只读 SwiftUI 客户端 + 原生 AppKit 菜单栏浮窗；默认英文，界面内一键热切简体中文。",
+          label: "跨平台桌面端",
+          value: "macOS SwiftUI · Win Tauri v2",
+          detail: "只读 SQLite + 本地 Socket 客户端，配菜单栏/系统托盘与浅暗外观，一键热切 EN / 简体中文。",
         },
       ],
     },
@@ -426,26 +459,26 @@ export const LOCALES = {
       rows: [
         [
           "oskod 守护进程",
-          "Rust + C FFI LaunchAgent",
-          "持续采集 CPU 分簇、VM 内存、GPU、AppleSMC、磁盘网络、全量进程与监听端口并检测异常",
-          "~8–16 MB 内存 · 0.1–0.5% CPU",
+          "Rust (macOS C FFI / Windows Win32)",
+          "持续采集 CPU、内存、GPU、AppleSMC / PDH RAPL / NVML、磁盘网络、进程与监听端口并检测异常",
+          "~9–16 MB 内存 · <0.8% CPU",
         ],
         [
           "telemetry.sqlite",
-          "三层 SQLite WAL",
-          "本地留存高频（5s/25m）、分钟（1m/48h）、小时（1h/30d）与异常记录（14d）",
-          "约 1–10 MB 磁盘",
+          "永久 SQLite WAL",
+          "本地留存高频（5s/25m）、分钟（1m/48h），小时历史、每日能耗账单与异常记录永久保存",
+          "约 2–15 MB 磁盘",
         ],
         [
-          "Osko.app",
-          "Swift 6.2 · macOS 26 SwiftUI",
-          "原生液态玻璃工作台、中英即时切换、安全进程控制与按需菜单栏浮窗",
+          "桌面客户端",
+          "SwiftUI (macOS) · Tauri v2 (Win)",
+          "macOS 26 液态玻璃与 Windows 11 工作台、中英即时切换、安全进程控制与托盘常驻",
           "关闭窗口零 GPU 占用",
         ],
         [
           "osko CLI",
           "Rust 原生命令行",
-          "终端执行 status / why / top / leaks / dev，支持 --json 与 --lang en|zh",
+          "终端执行 status / energy / why / top / leaks / dev，支持 --json 与 --lang en|zh",
           "按需运行",
         ],
       ],
@@ -455,20 +488,24 @@ export const LOCALES = {
       copiedLabel: "已复制",
     },
     install: {
-      heading: "安装 Osko",
-      dmgTitle: `直接下载安装包（${TAG}）`,
+      heading: "下载与安装 Osko",
+      dmgTitle: `macOS 26+ · Apple Silicon（${TAG}）`,
       dmgBody: "下载 Apple Silicon (arm64) 镜像，将 Osko.app 拖入「应用程序」，首次打开后在「设置」页一键启用后台采集服务即可。",
       dmgButton: `下载 Osko-${TAG}-arm64.dmg`,
       zipLink: "压缩包 (.zip)",
       shaLink: "SHA256SUMS.txt",
       gatekeeperTitle: "关于本地自签名构建",
       gatekeeperBody: "当前开源发行版采用本地 ad-hoc 签名，未购买 Apple Developer 公证；若 macOS 26 首次拦截，请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行：",
-      sourceTitle: "从源码一键编译并安装",
-      sourceBody: "需要 Apple Silicon 芯片的 macOS 26+、Xcode 26+（Swift 6.2）及 Rust stable，一条脚本完成 Release 编译、安装至 /Applications 与注册自启服务：",
-      uninstallNote: "随时可执行 ./scripts/uninstall-daemon.sh 停止自启服务（默认保留历史数据库，加 --purge-data 一并清理）。",
+      winTitle: `Windows 10/11 · x64（${TAG}）`,
+      winBody: "下载 NSIS 安装向导（内置 oskod 与 osko CLI）或免编译绿色便携包；通过普通用户级计划任务 7×24 免提权后台采集。",
+      winButton: `下载 Osko-${TAG}-windows-x64-setup.exe`,
+      winZipLink: "绿色便携包 (.zip)",
+      sourceTitle: "从源码一键编译安装",
+      sourceBody: "macOS（Apple Silicon + Xcode 26 + Rust）或 Windows（Rust + pnpm）：",
+      uninstallNote: "macOS：./scripts/uninstall-daemon.sh · Windows：.\\scripts\\windows\\uninstall-daemon.ps1（默认均保留 SQLite 历史数据）。",
     },
     footer: {
-      tagline: "完全本地运行的 Apple Silicon 遥测工具。无账号、无云端上传。",
+      tagline: "完全本地运行的 macOS & Windows 硬件遥测工具。无账号、无云端上传。",
       privacy: "Osko 桌面端与后台服务不上传任何本机数据。本官网仅在公开页面 / 与 /zh/ 启用免 Cookie 的 Vercel Web Analytics，严格遵守 DNT 与 GPC 隐私信号。",
       links: [
         { label: "GitHub 仓库", href: REPO_URL },

@@ -2241,7 +2241,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "osko-core"
-version = "1.3.1"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "osko-desktop"
-version = "1.3.1"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "osko-core",
