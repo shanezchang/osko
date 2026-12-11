@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail};
 use osko_core::db::TelemetryDb;
+use osko_core::ipc;
 use osko_core::models::{IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot};
 use osko_core::paths;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_HOURS: i64 = 24 * 365;
@@ -177,7 +177,7 @@ enum TopSort {
     Wakeups,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum CliAction {
     Help,
     Status,
@@ -185,9 +185,10 @@ enum CliAction {
     Top { by: TopSort, limit: usize },
     Leaks { hours: i64, limit: usize },
     Dev,
+    Energy { days: usize, tariff: f64 },
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct ParsedCli {
     action: CliAction,
     json: bool,
@@ -224,6 +225,8 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
     let mut hours: Option<i64> = None;
     let mut limit: Option<i64> = None;
     let mut by: Option<TopSort> = None;
+    let mut days: Option<usize> = None;
+    let mut tariff: Option<f64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -280,6 +283,26 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
                         ));
                     }
                 });
+            }
+            "--days" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--days")?;
+                let parsed = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --days '{val}' (expected positive integer)"))?;
+                if parsed < 1 {
+                    return Err(format!("invalid --days '{val}' (must be >= 1)"));
+                }
+                days = Some(parsed.clamp(1, 3650));
+            }
+            "--tariff" => {
+                let val = take_opt_value(args, &mut i, inline_val, "--tariff")?;
+                let parsed = val
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid --tariff '{val}' (expected number)"))?;
+                if !parsed.is_finite() || parsed < 0.0 {
+                    return Err(format!("invalid --tariff '{val}' (must be >= 0)"));
+                }
+                tariff = Some(parsed);
             }
             other if other.starts_with('-') => {
                 return Err(format!("unknown flag: {other}"));
@@ -343,6 +366,15 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
             }
             CliAction::Dev
         }
+        "energy" => {
+            if hours.is_some() || limit.is_some() || by.is_some() {
+                return Err("energy accepts --days and --tariff".into());
+            }
+            CliAction::Energy {
+                days: days.unwrap_or(30),
+                tariff: tariff.unwrap_or(0.55),
+            }
+        }
         other => return Err(format!("unknown command: {other}")),
     };
 
@@ -358,7 +390,7 @@ fn now_unix_ts() -> i64 {
 
 fn ipc_call(req: &IpcRequest, lang: Lang) -> Result<IpcResponse> {
     let sock = paths::socket_path();
-    let mut stream = UnixStream::connect(&sock).with_context(|| match lang {
+    let mut stream = ipc::connect_socket(&sock).with_context(|| match lang {
         Lang::En => format!(
             "Failed to connect to background daemon ({}); start oskod first",
             sock.display()
@@ -456,6 +488,7 @@ fn main() -> Result<()> {
         CliAction::Top { by, limit } => cmd_top(by, limit, parsed.json, parsed.lang),
         CliAction::Leaks { hours, limit } => cmd_leaks(hours, limit, parsed.json, parsed.lang),
         CliAction::Dev => cmd_dev(parsed.json, parsed.lang),
+        CliAction::Energy { days, tariff } => cmd_energy(days, tariff, parsed.json, parsed.lang),
         CliAction::Help => {
             print_help(parsed.lang);
             Ok(())
@@ -472,7 +505,8 @@ fn print_help(lang: Lang) {
                osko why [--hours 24] [--json] [--lang en|zh]       Recent incidents, top apps & memory growth\n  \
                osko top [--by cpu|mem|wakeups] [--limit 15] [--json]\n  \
                osko leaks [--hours 6] [--limit 15] [--json]        Rank sustained net memory growth\n  \
-               osko dev [--json] [--lang en|zh]                    Active local dev services & listening ports"
+               osko dev [--json] [--lang en|zh]                    Active local dev services & listening ports\n  \
+               osko energy [--days 30] [--tariff 0.55] [--json]    Permanent daily/monthly energy & cost ledger"
         ),
         Lang::Zh => println!(
             "Osko — macOS 系统硬件与历史负载诊断\n\n\
@@ -481,7 +515,8 @@ fn print_help(lang: Lang) {
                osko why [--hours 24] [--json] [--lang en|zh]       查看近期异常、主要进程与内存增长\n  \
                osko top [--by cpu|mem|wakeups] [--limit 15] [--json]\n  \
                osko leaks [--hours 6] [--limit 15] [--json]        查看内存净增长排行\n  \
-               osko dev [--json] [--lang en|zh]                    查看活跃本地服务与监听端口"
+               osko dev [--json] [--lang en|zh]                    查看活跃本地服务与监听端口\n  \
+               osko energy [--days 30] [--tariff 0.55] [--json]    查看永久累计日/月耗电与电费账单"
         ),
     }
 }
@@ -495,16 +530,45 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
     let hw = &snap.hardware;
     let h = &snap.host;
     let d = &snap.daemon;
+    let cpu_desc_en = if hw.cpu_cores_efficiency > 0 {
+        format!(
+            "{}-core CPU {}E+{}P",
+            hw.cpu_cores_total, hw.cpu_cores_efficiency, hw.cpu_cores_performance
+        )
+    } else {
+        format!("{}-thread CPU", hw.cpu_cores_total)
+    };
+    let cpu_desc_zh = if hw.cpu_cores_efficiency > 0 {
+        format!(
+            "{}核 CPU {}E+{}P",
+            hw.cpu_cores_total, hw.cpu_cores_efficiency, hw.cpu_cores_performance
+        )
+    } else {
+        format!("{}线程 CPU", hw.cpu_cores_total)
+    };
+    let gpu_hdr_en = if hw.gpu_cores > 0 {
+        format!("{}-core GPU", hw.gpu_cores)
+    } else if let Some(ref gname) = hw.gpu_name {
+        gname.clone()
+    } else {
+        "Integrated GPU".into()
+    };
+    let gpu_hdr_zh = if hw.gpu_cores > 0 {
+        format!("{}核 GPU", hw.gpu_cores)
+    } else if let Some(ref gname) = hw.gpu_name {
+        gname.clone()
+    } else {
+        "集成显卡".into()
+    };
+
     match lang {
         Lang::En => {
             println!(
-                "{} ({} · {}-core CPU {}E+{}P · {}-core GPU · {} · {})",
+                "{} ({} · {} · {} · {} · {})",
                 hw.chip_name,
                 hw.model_id,
-                hw.cpu_cores_total,
-                hw.cpu_cores_efficiency,
-                hw.cpu_cores_performance,
-                hw.gpu_cores,
+                cpu_desc_en,
+                gpu_hdr_en,
                 fmt_bytes(hw.mem_physical_bytes),
                 hw.os_version
             );
@@ -528,13 +592,11 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
         }
         Lang::Zh => {
             println!(
-                "{} ({} · {}核 CPU {}E+{}P · {}核 GPU · {} · {})",
+                "{} ({} · {} · {} · {} · {})",
                 hw.chip_name,
                 hw.model_id,
-                hw.cpu_cores_total,
-                hw.cpu_cores_efficiency,
-                hw.cpu_cores_performance,
-                hw.gpu_cores,
+                cpu_desc_zh,
+                gpu_hdr_zh,
                 fmt_bytes(hw.mem_physical_bytes),
                 hw.os_version
             );
@@ -580,10 +642,28 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" / ")
     };
-    let power_str = h
-        .power_watts
-        .map(|w| format!("{w:.1} W"))
-        .unwrap_or_else(|| "—".into());
+    let power_str = match (h.power_watts, h.cpu_power_watts, h.gpu_power_watts) {
+        (Some(total), Some(cpu_w), Some(gpu_w)) => {
+            format!("{total:.1} W [CPU {cpu_w:.1}W + GPU {gpu_w:.1}W]")
+        }
+        (Some(total), Some(cpu_w), None) => format!("{total:.1} W [CPU {cpu_w:.1}W]"),
+        (Some(total), None, Some(gpu_w)) => format!("{total:.1} W [GPU {gpu_w:.1}W]"),
+        (Some(total), None, None) => format!("{total:.1} W"),
+        (None, _, _) => "—".into(),
+    };
+    let energy_suffix_en = h
+        .cpu_energy_wh
+        .map(|wh| format!("  CPU Since Boot: {wh:.1} Wh ({:.3} kWh)", wh / 1000.0))
+        .unwrap_or_default();
+    let energy_suffix_zh = h
+        .cpu_energy_wh
+        .map(|wh| format!("  开机 CPU 累计: {wh:.1} Wh ({:.3} 度)", wh / 1000.0))
+        .unwrap_or_default();
+    let gpu_label = hw
+        .gpu_name
+        .as_deref()
+        .map(|n| format!("{n} · "))
+        .unwrap_or_default();
     let ssd_temp = h
         .ssd_temp_c
         .map(|t| format!("{t:.1}°C"))
@@ -604,7 +684,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 fmt_bytes(h.mem_compressed),
                 fmt_bytes(h.swap_used)
             );
-            println!("GPU:    {gpu_str} (Temp {gpu_temp})  Fans: {fans_str}");
+            println!("GPU:    {gpu_label}{gpu_str} (Temp {gpu_temp})  Fans: {fans_str}");
             let adapter_str = if h.external_power == Some(false) {
                 "Battery".into()
             } else if let Some(w) = hw.adapter_watts {
@@ -624,7 +704,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                     )
                 })
                 .unwrap_or_else(|| "—".into());
-            println!("Power:  {power_str} ({adapter_str})  Battery: {batt_str}");
+            println!("Power:  {power_str} ({adapter_str})  Battery: {batt_str}{energy_suffix_en}");
             println!(
                 "Disk:   {} / {} ({} free · SSD {ssd_temp})  Live R {} W {}",
                 fmt_bytes(h.disk_used_bytes),
@@ -664,7 +744,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 fmt_bytes(h.mem_compressed),
                 fmt_bytes(h.swap_used)
             );
-            println!("GPU:   {gpu_str} (温度 {gpu_temp})  风扇: {fans_str}");
+            println!("GPU:   {gpu_label}{gpu_str} (温度 {gpu_temp})  风扇: {fans_str}");
             let adapter_str = if h.external_power == Some(false) {
                 "电池".into()
             } else if let Some(w) = hw.adapter_watts {
@@ -684,7 +764,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                     )
                 })
                 .unwrap_or_else(|| "—".into());
-            println!("电源:  {power_str} ({adapter_str})  电池: {batt_str}");
+            println!("电源:  {power_str} ({adapter_str})  电池: {batt_str}{energy_suffix_zh}");
             println!(
                 "硬盘:  {} / {} (剩余 {} · SSD {ssd_temp})  实时 ↓{} ↑{}",
                 fmt_bytes(h.disk_used_bytes),
@@ -984,6 +1064,134 @@ fn cmd_dev(json_mode: bool, lang: Lang) -> Result<()> {
             cwd
         );
     }
+    Ok(())
+}
+
+/// Estimates wall-plug energy (kWh) from measured core (CPU+GPU) Wh and active duration:
+/// assumes ~30W board/RAM/SSD/fan overhead and ~87% PSU efficiency.
+fn est_wall_kwh(core_wh: f64, active_secs: u64) -> f64 {
+    let board_wh = 30.0 * (active_secs as f64 / 3600.0);
+    ((core_wh + board_wh) / 0.87) / 1000.0
+}
+
+fn cmd_energy(days: usize, tariff: f64, json_mode: bool, lang: Lang) -> Result<()> {
+    let now = now_unix_ts();
+    let db = TelemetryDb::open_ro(&paths::db_path())?;
+    let ledger = db.query_energy_ledger(days, now)?;
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&ledger)?);
+        return Ok(());
+    }
+
+    let today_wall = est_wall_kwh(ledger.today_wh, ledger.today_active_secs);
+    let month_wall = est_wall_kwh(ledger.month_wh, ledger.month_active_secs);
+    let year_wall = est_wall_kwh(ledger.year_wh, ledger.year_active_secs);
+    let total_wall = est_wall_kwh(ledger.all_time_wh, ledger.all_time_active_secs);
+
+    match lang {
+        Lang::En => {
+            println!("Permanent Energy Ledger (never expires · tariff ¥{tariff:.2}/kWh)");
+            println!("{}", "─".repeat(78));
+            println!(
+                "Today:    {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
+                ledger.today_wh,
+                today_wall,
+                today_wall * tariff,
+                fmt_duration(ledger.today_active_secs)
+            );
+            println!(
+                "Month:    {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
+                ledger.month_wh,
+                month_wall,
+                month_wall * tariff,
+                fmt_duration(ledger.month_active_secs)
+            );
+            println!(
+                "Year:     {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
+                ledger.year_wh,
+                year_wall,
+                year_wall * tariff,
+                fmt_duration(ledger.year_active_secs)
+            );
+            println!(
+                "All-Time: {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · peak {}",
+                ledger.all_time_wh,
+                total_wall,
+                total_wall * tariff,
+                ledger
+                    .peak_power_watts
+                    .map(|w| format!("{w:.1} W"))
+                    .unwrap_or_else(|| "—".into())
+            );
+        }
+        Lang::Zh => {
+            println!("永久能耗与电费账单（永不过期 · 电价 ¥{tariff:.2}/度）");
+            println!("{}", "─".repeat(78));
+            println!(
+                "今日累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
+                ledger.today_wh,
+                today_wall,
+                today_wall * tariff,
+                fmt_duration(ledger.today_active_secs)
+            );
+            println!(
+                "本月累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
+                ledger.month_wh,
+                month_wall,
+                month_wall * tariff,
+                fmt_duration(ledger.month_active_secs)
+            );
+            println!(
+                "今年累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
+                ledger.year_wh,
+                year_wall,
+                year_wall * tariff,
+                fmt_duration(ledger.year_active_secs)
+            );
+            println!(
+                "历史总计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 历史峰值 {}",
+                ledger.all_time_wh,
+                total_wall,
+                total_wall * tariff,
+                ledger
+                    .peak_power_watts
+                    .map(|w| format!("{w:.1} W"))
+                    .unwrap_or_else(|| "—".into())
+            );
+        }
+    }
+
+    if !ledger.daily.is_empty() {
+        println!();
+        println!(
+            "{:<12} {:>10} {:>10} {:>10} {:>9} {:>10}",
+            lang.t("Date", "日期"),
+            lang.t("Active", "时长"),
+            lang.t("Core Wh", "核心Wh"),
+            lang.t("Wall kWh", "墙插度"),
+            lang.t("Cost", "估算电费"),
+            lang.t("Peak W", "峰值瓦数")
+        );
+        println!("{}", "─".repeat(68));
+        for d in ledger.daily.iter().rev() {
+            let wall = est_wall_kwh(d.energy_wh, d.active_secs);
+            let peak = d
+                .power_peak_w
+                .map(|w| format!("{w:.1} W"))
+                .unwrap_or_else(|| "—".into());
+            println!(
+                "{:<12} {:>10} {:>10.1} {:>10.3} {:>8.2}¥ {:>10}",
+                d.day,
+                fmt_duration(d.active_secs),
+                d.energy_wh,
+                wall,
+                wall * tariff,
+                peak
+            );
+        }
+    }
+
     Ok(())
 }
 

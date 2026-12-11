@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+:root {
+  --ground: #f3f2ee;
+  --surface: #eceae3;
+  --surface-elevated: #faf9f6;
+  --ink: #141517;
+  --ink-secondary: #42454a;
+  --ink-muted: #5a5e65;
+  --rule: #d3d0c8;
+  --rule-strong: #b8b4a9;
+  --vermilion: #c83517;
+  --vermilion-soft: rgba(200, 53, 23, 0.12);
+  --teal: #0b6e58;
+  --teal-soft: rgba(11, 110, 88, 0.12);
+  --amber: #b45309;
+  --blue: #1d4ed8;
+  --code-ground: #17191c;
+  --code-ink: #e8eae6;
+}
+
+.dark {
+  --ground: #111316;
+  --surface: #171a1f;
+  --surface-elevated: #1d2128;
+  --ink: #f1f3f5;
+  --ink-secondary: #c0c5ce;
+  --ink-muted: #8b929e;
+  --rule: #282d36;
+  --rule-strong: #39404d;
+  --vermilion: #ef5a3c;
+  --vermilion-soft: rgba(239, 90, 60, 0.16);
+  --teal: #2dd4a8;
+  --teal-soft: rgba(45, 212, 168, 0.14);
+  --amber: #f59e0b;
+  --blue: #60a5fa;
+  --code-ground: #0c0e11;
+  --code-ink: #e8eae6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--ground);
+  color: var(--ink);
+  font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.font-mono-num {
+  font-family: "Maple Mono Normal NF CN", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel {
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+}
+
+.panel-subtle {
+  background-color: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+
+.hairline-b {
+  border-bottom: 1px solid var(--rule);
+}
+
+.hairline-r {
+  border-right: 1px solid var(--rule);
+}
+
+.hairline-t {
+  border-top: 1px solid var(--rule);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--rule-strong);
+  border-radius: 4px;
+}

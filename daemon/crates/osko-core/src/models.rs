@@ -9,6 +9,8 @@ pub struct HardwareProfile {
     pub cpu_cores_efficiency: u32,
     pub cpu_cores_performance: u32,
     pub gpu_cores: u32,
+    #[serde(default)]
+    pub gpu_name: Option<String>,
     pub mem_physical_bytes: u64,
     pub boot_ts: i64,
     pub disk_model: String,
@@ -92,6 +94,12 @@ pub struct HostTelemetry {
     pub net_vpn_active: bool,
 
     pub power_watts: Option<f64>,
+    #[serde(default)]
+    pub cpu_power_watts: Option<f64>,
+    #[serde(default)]
+    pub gpu_power_watts: Option<f64>,
+    #[serde(default)]
+    pub cpu_energy_wh: Option<f64>,
     #[serde(default)]
     pub dc_in_watts: Option<f64>,
     pub battery_pct: Option<f64>,
@@ -276,6 +284,45 @@ pub struct WindowTotals {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DailyEnergyRow {
+    pub day: String, // YYYY-MM-DD (local time)
+    pub day_ts: i64,
+    pub active_secs: u64,
+    pub energy_wh: f64,
+    pub power_avg_w: Option<f64>,
+    pub power_peak_w: Option<f64>,
+    pub cpu_avg: f64,
+    pub gpu_avg: Option<f64>,
+    pub disk_bytes: u64,
+    pub net_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MonthlyEnergyRow {
+    pub month: String, // YYYY-MM (local time)
+    pub active_secs: u64,
+    pub energy_wh: f64,
+    pub power_peak_w: Option<f64>,
+    pub days: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct EnergyLedger {
+    pub today_wh: f64,
+    pub today_active_secs: u64,
+    pub month_wh: f64,
+    pub month_active_secs: u64,
+    pub year_wh: f64,
+    pub year_active_secs: u64,
+    pub all_time_wh: f64,
+    pub all_time_active_secs: u64,
+    pub peak_power_watts: Option<f64>,
+    pub first_record_ts: Option<i64>,
+    pub daily: Vec<DailyEnergyRow>,
+    pub monthly: Vec<MonthlyEnergyRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RangeAppSummary {
     pub app_key: String,
     pub name: String,
@@ -311,6 +358,7 @@ pub enum IpcRequest {
     Health,
     Cmdlines { pids: Vec<i32> },
     Ping,
+    Shutdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

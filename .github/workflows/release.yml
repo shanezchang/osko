@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag (e.g. v1.3.0)"
+        description: "Existing release tag (e.g. v1.4.0)"
         required: true
         type: string
 
@@ -15,9 +15,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Package & Publish macOS Release (arm64)
+  build-macos:
+    name: Build macOS Release (arm64)
     runs-on: macos-26
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,12 +57,18 @@ jobs:
           PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
           CARGO_VER="$(sed -nE 's/^version = "([^"]+)"/\1/p' daemon/Cargo.toml | head -n1)"
           SITE_VER="$(sed -nE 's/^export const VERSION = "([^"]+)";/\1/p' site/content.mjs | head -n1)"
+          DESKTOP_PKG_VER="$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/\1/p' desktop/package.json | head -n1)"
+          TAURI_CONF_VER="$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]+)".*/\1/p' desktop/src-tauri/tauri.conf.json | head -n1)"
+          TAURI_CARGO_VER="$(sed -nE 's/^version = "([^"]+)"/\1/p' desktop/src-tauri/Cargo.toml | head -n1)"
 
-          if [[ "$PLIST_VER" != "$VER" || "$CARGO_VER" != "$VER" || "$SITE_VER" != "$VER" ]]; then
+          if [[ "$PLIST_VER" != "$VER" || "$CARGO_VER" != "$VER" || "$SITE_VER" != "$VER" || "$DESKTOP_PKG_VER" != "$VER" || "$TAURI_CONF_VER" != "$VER" || "$TAURI_CARGO_VER" != "$VER" ]]; then
             echo "Version mismatch for tag $TAG:" >&2
-            echo "  Resources/Info.plist: $PLIST_VER" >&2
-            echo "  daemon/Cargo.toml:    $CARGO_VER" >&2
-            echo "  site/content.mjs:     $SITE_VER" >&2
+            echo "  Resources/Info.plist:            $PLIST_VER" >&2
+            echo "  daemon/Cargo.toml:               $CARGO_VER" >&2
+            echo "  site/content.mjs:                $SITE_VER" >&2
+            echo "  desktop/package.json:            $DESKTOP_PKG_VER" >&2
+            echo "  desktop/src-tauri/tauri.conf:    $TAURI_CONF_VER" >&2
+            echo "  desktop/src-tauri/Cargo.toml:    $TAURI_CARGO_VER" >&2
             exit 1
           fi
 
@@ -76,18 +84,88 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: ./scripts/package-release.sh "$RELEASE_TAG"
 
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/Osko-*-arm64.dmg
+            dist/Osko-*-arm64.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Release (x64)
+    runs-on: windows-latest
+    needs: build-macos
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout target tag on manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ needs.build-macos.outputs.tag }}
+        run: git checkout --detach "refs/tags/$env:RELEASE_TAG"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup pnpm & Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run Windows daemon tests
+        working-directory: daemon
+        run: cargo test --workspace
+
+      - name: Package Windows NSIS installer & portable ZIP
+        env:
+          RELEASE_TAG: ${{ needs.build-macos.outputs.tag }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\package-release.ps1 -Tag "$env:RELEASE_TAG"
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            dist/Osko-*-windows-x64-setup.exe
+            dist/Osko-*-windows-x64-portable.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish Cross-Platform GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-macos, build-windows]
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: dist-all
+        run: |
+          sha256sum Osko-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.build-macos.outputs.tag }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release ${RELEASE_TAG} already exists; skipping overwrite."
           else
             gh release create "$RELEASE_TAG" \
-              "dist/Osko-${RELEASE_TAG}-arm64.dmg" \
-              "dist/Osko-${RELEASE_TAG}-arm64.zip" \
-              "dist/SHA256SUMS.txt" \
+              dist-all/Osko-* \
+              dist-all/SHA256SUMS.txt \
               --title "Osko ${RELEASE_TAG}" \
               --generate-notes
           fi

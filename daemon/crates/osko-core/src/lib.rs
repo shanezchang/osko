@@ -1,5 +1,6 @@
 pub mod db;
 pub mod incidents;
+pub mod ipc;
 pub mod models;
 pub mod paths;
 
@@ -49,6 +50,9 @@ mod tests {
             net_ipv4: Some("192.0.2.10".into()),
             net_vpn_active: false,
             power_watts: Some(14.5),
+            cpu_power_watts: None,
+            gpu_power_watts: None,
+            cpu_energy_wh: None,
             dc_in_watts: Some(15.0),
             battery_pct: Some(92.0),
             charging: Some(false),
@@ -301,11 +305,20 @@ mod tests {
         // 2 hours * 3 minutes * 60s * 1_000_000 B/s = 360_000_000 B
         assert_eq!(totals.disk_read_bytes, 360_000_000);
 
-        // Pruning far in the future should also prune orphaned apps rows
+        // Pruning far in the future clears hot/minute buffers but permanently preserves hour history.
         db.prune(base_hour + 60 * 86_400).expect("prune");
         let stats = db.query_stats();
-        assert_eq!(stats.hour_rows, 0);
+        assert_eq!(stats.hour_rows, 2);
         assert_eq!(stats.minute_rows, 0);
+
+        // Energy ledger must still see the full 2 hours * 3 minutes * 12W = 1.2 Wh permanently
+        let ledger = db
+            .query_energy_ledger(30, base_hour + 60 * 86_400)
+            .expect("energy ledger");
+        assert!((ledger.all_time_wh - 1.2).abs() < 0.02);
+        assert_eq!(ledger.all_time_active_secs, 360);
+        assert!(!ledger.daily.is_empty());
+        assert!(!ledger.monthly.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

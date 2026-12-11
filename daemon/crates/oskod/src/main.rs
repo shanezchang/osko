@@ -1,18 +1,27 @@
+#[cfg(target_os = "macos")]
 mod collectors;
+#[cfg(target_os = "macos")]
 mod ffi;
+mod rollup;
+#[cfg(target_os = "windows")]
+mod win_collectors;
+
+#[cfg(target_os = "macos")]
+use collectors as platform;
+#[cfg(target_os = "windows")]
+use win_collectors as platform;
 
 use anyhow::{Context, Result, bail};
-use collectors::{CollectorEngine, MinuteAccumulator, select_top_groups_for_persistence};
 use osko_core::db::{DbStats, TelemetryDb};
 use osko_core::incidents::IncidentDetector;
+use osko_core::ipc::{LocalListener, LocalStream, bind_private_socket};
 use osko_core::models::{DaemonHealth, IpcRequest, IpcResponse, LiveSnapshot};
 use osko_core::paths;
+use platform::CollectorEngine;
+use rollup::{MinuteAccumulator, select_top_groups_for_persistence};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -24,15 +33,24 @@ const MAX_IPC_CLIENTS: usize = 8;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
 
+#[cfg(unix)]
 extern "C" fn handle_signal(_sig: libc::c_int) {
     RUNNING.store(false, Ordering::SeqCst);
 }
 
 fn install_signal_handlers() {
+    #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = ctrlc::set_handler(|| {
+            RUNNING.store(false, Ordering::SeqCst);
+        });
     }
 }
 
@@ -51,8 +69,12 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
     }
     std::fs::create_dir_all(dir)
         .with_context(|| format!("failed to create {}", dir.display()))?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("failed to set 0700 permissions on {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("failed to set 0700 permissions on {}", dir.display()))?;
+    }
     Ok(())
 }
 
@@ -64,32 +86,51 @@ fn acquire_instance_lock(lock_path: &Path) -> Result<File> {
         .truncate(false)
         .open(lock_path)
         .with_context(|| format!("failed to open lock file {}", lock_path.display()))?;
-    let _ = std::fs::set_permissions(lock_path, std::fs::Permissions::from_mode(0o600));
-    let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if ret != 0 {
-        let err = std::io::Error::last_os_error();
-        bail!(
-            "another oskod instance already holds {} ({err})",
-            lock_path.display()
-        );
-    }
-    Ok(file)
-}
 
-fn bind_private_socket(sock_path: &Path) -> Result<UnixListener> {
-    if sock_path.exists() {
-        std::fs::remove_file(sock_path)
-            .with_context(|| format!("failed to remove stale socket {}", sock_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(lock_path, std::fs::Permissions::from_mode(0o600));
+        let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if ret != 0 {
+            let err = std::io::Error::last_os_error();
+            bail!(
+                "another oskod instance already holds {} ({err})",
+                lock_path.display()
+            );
+        }
     }
-    // Restrict socket creation mask so there is no TOCTOU permission window before chmod.
-    let old_umask = unsafe { libc::umask(0o077) };
-    let bind_res = UnixListener::bind(sock_path);
-    unsafe { libc::umask(old_umask) };
-    let listener = bind_res
-        .with_context(|| format!("failed to bind unix socket {}", sock_path.display()))?;
-    std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("failed to chmod socket {}", sock_path.display()))?;
-    Ok(listener)
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+        };
+        use windows_sys::Win32::System::IO::OVERLAPPED;
+
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            LockFileEx(
+                file.as_raw_handle() as _,
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                1,
+                0,
+                &mut overlapped,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            bail!(
+                "another oskod instance already holds {} ({err})",
+                lock_path.display()
+            );
+        }
+    }
+
+    Ok(file)
 }
 
 fn main() -> Result<()> {
@@ -145,6 +186,7 @@ fn main() -> Result<()> {
         let res = engine.sample(true);
         let summary = serde_json::json!({
             "version": VERSION,
+            "hardware": res.hardware,
             "host": res.host,
             "coverage": res.coverage,
             "top_groups": res.groups.iter().take(10).collect::<Vec<_>>(),
@@ -168,7 +210,6 @@ fn main() -> Result<()> {
 
     let daemon_epoch = Instant::now();
     let shared_live: Arc<RwLock<Option<LiveSnapshot>>> = Arc::new(RwLock::new(None));
-    // Monotonic milliseconds since daemon_epoch (0 = never seen)
     let last_client_ms = Arc::new(AtomicU64::new(0));
 
     let ipc_live = Arc::clone(&shared_live);
@@ -182,7 +223,6 @@ fn main() -> Result<()> {
     let self_pid = std::process::id() as i32;
     let db_path_str = db_path.to_string_lossy().into_owned();
 
-    // Backfill any completed hours from before a restart/crash/sleep gap.
     let initial_hour = (started_ts / 3600) * 3600;
     if let Err(err) = db.rollup_pending_hours(initial_hour) {
         eprintln!("[oskod] startup rollup_pending_hours error: {err:#}");
@@ -221,7 +261,6 @@ fn main() -> Result<()> {
         let res = engine.sample(client_active);
         total_samples += 1;
 
-        // 1. Hot tier persistence (at most once every 5s even if UI polls at 2s)
         let due_hot = last_hot_write
             .map(|t| t.elapsed() >= Duration::from_secs(5))
             .unwrap_or(true);
@@ -233,7 +272,6 @@ fn main() -> Result<()> {
             last_hot_write = Some(tick_start);
         }
 
-        // 2. Minute tier rollup
         if let Some((sys_row, app_rows)) = minute_acc.push(&res.host, &res.groups, dt_secs) {
             if let Err(err) = db.write_minute(&sys_row, &app_rows) {
                 eprintln!("[oskod] write_minute error: {err:#}");
@@ -242,7 +280,6 @@ fn main() -> Result<()> {
             last_stats_refresh = tick_start;
         }
 
-        // 3. Hour tier rollup on hour rollover (advance only on success; backfill skipped hours)
         let current_hour = (res.host.ts / 3600) * 3600;
         if current_hour > last_rolled_hour {
             match db.rollup_pending_hours(current_hour) {
@@ -251,7 +288,6 @@ fn main() -> Result<()> {
             }
         }
 
-        // 4. Incident detection
         let new_incidents = detector.observe(&res.host, &res.groups);
         if !new_incidents.is_empty() {
             for inc in &new_incidents {
@@ -266,7 +302,6 @@ fn main() -> Result<()> {
             last_stats_refresh = tick_start;
         }
 
-        // 5. Periodic retention prune (every 10 minutes, monotonic)
         if last_prune.elapsed() >= Duration::from_secs(600) {
             if let Err(err) = db.prune(res.host.ts) {
                 eprintln!("[oskod] prune error: {err:#}");
@@ -279,7 +314,6 @@ fn main() -> Result<()> {
             last_stats_refresh = tick_start;
         }
 
-        // 6. Publish latest snapshot to IPC readers
         let health = DaemonHealth {
             pid: self_pid,
             version: VERSION.to_string(),
@@ -311,7 +345,6 @@ fn main() -> Result<()> {
             *guard = Some(snapshot);
         }
 
-        // Sleep in small 200ms slices so SIGTERM exits promptly and wakes quickly if client connects
         let deadline = tick_start + Duration::from_secs(target_interval_secs);
         while RUNNING.load(Ordering::SeqCst) && Instant::now() < deadline {
             let loop_ms = daemon_epoch.elapsed().as_millis() as u64;
@@ -326,7 +359,6 @@ fn main() -> Result<()> {
         }
     }
 
-    // Graceful shutdown: flush active minute bucket, active sustained incidents, and clean socket
     if let Some((sys_row, app_rows)) = minute_acc.flush() {
         let _ = db.write_minute(&sys_row, &app_rows);
     }
@@ -347,7 +379,7 @@ impl Drop for ActiveClientGuard {
 }
 
 fn run_ipc_server(
-    listener: UnixListener,
+    listener: LocalListener,
     shared_live: Arc<RwLock<Option<LiveSnapshot>>>,
     last_client_ms: Arc<AtomicU64>,
     daemon_epoch: Instant,
@@ -356,29 +388,25 @@ fn run_ipc_server(
     while RUNNING.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _addr)) => {
-                // Bounded concurrency: reject smoothly if MAX_IPC_CLIENTS are already active
                 let prev = active_clients.fetch_add(1, Ordering::AcqRel);
                 if prev >= MAX_IPC_CLIENTS {
                     active_clients.fetch_sub(1, Ordering::AcqRel);
                     let mut busy_stream = stream;
                     let _ = busy_stream.set_write_timeout(Some(Duration::from_millis(200)));
                     let _ = busy_stream.write_all(
-                        b"{\"type\":\"error\",\"message\":\"too many concurrent IPC clients\"}\n",
+                        b"{\"status\":\"error\",\"message\":\"too many concurrent IPC clients\"}\n",
                     );
                     continue;
                 }
                 let guard = ActiveClientGuard(Arc::clone(&active_clients));
                 let live = Arc::clone(&shared_live);
                 let client_ms = Arc::clone(&last_client_ms);
-                let spawn_res = std::thread::Builder::new()
+                let _ = std::thread::Builder::new()
                     .name("oskod-ipc-worker".into())
                     .spawn(move || {
                         let _guard = guard;
                         handle_client(stream, &live, &client_ms, daemon_epoch);
                     });
-                if spawn_res.is_err() {
-                    // guard already dropped inside closure? No, closure wasn't started if spawn failed.
-                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
@@ -390,7 +418,7 @@ fn run_ipc_server(
     }
 }
 
-fn read_bounded_line(stream: UnixStream, max_bytes: usize) -> std::io::Result<Option<String>> {
+fn read_bounded_line(stream: LocalStream, max_bytes: usize) -> std::io::Result<Option<String>> {
     let mut reader = BufReader::new(stream.take((max_bytes + 1) as u64));
     let mut buf = Vec::with_capacity(256);
     let n = reader.read_until(b'\n', &mut buf)?;
@@ -410,7 +438,7 @@ fn read_bounded_line(stream: UnixStream, max_bytes: usize) -> std::io::Result<Op
 }
 
 fn handle_client(
-    stream: UnixStream,
+    stream: LocalStream,
     shared_live: &Arc<RwLock<Option<LiveSnapshot>>>,
     last_client_ms: &Arc<AtomicU64>,
     daemon_epoch: Instant,
@@ -435,6 +463,13 @@ fn handle_client(
                 pid: std::process::id() as i32,
                 version: VERSION.to_string(),
             },
+            Ok(IpcRequest::Shutdown) => {
+                RUNNING.store(false, Ordering::SeqCst);
+                IpcResponse::Pong {
+                    pid: std::process::id() as i32,
+                    version: VERSION.to_string(),
+                }
+            }
             Ok(IpcRequest::Health) => {
                 last_client_ms.store(
                     (daemon_epoch.elapsed().as_millis() as u64).max(1),
@@ -468,7 +503,7 @@ fn handle_client(
             Ok(IpcRequest::Cmdlines { pids }) => {
                 let mut map = HashMap::new();
                 for pid in pids.into_iter().take(64) {
-                    if let Some(cmd) = ffi::proc_cmdline(pid) {
+                    if let Some(cmd) = platform::proc_cmdline(pid) {
                         map.insert(pid, cmd);
                     }
                 }
