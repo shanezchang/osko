@@ -1,6 +1,6 @@
 [package]
 name = "osko-desktop"
-version = "1.4.0"
+version = "1.7.0"
 description = "Osko — Cross-platform hardware vitals, power telemetry, and historical load diagnostics"
 authors = ["Shane Chang"]
 license = "MIT"
@@ -24,6 +24,9 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_System_EventLog",
+    "Win32_System_Time",
 ] }
 
 [profile.release]

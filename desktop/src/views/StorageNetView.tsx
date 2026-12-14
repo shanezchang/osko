@@ -11,6 +11,7 @@ interface Props {
 export const StorageNetView: React.FC<Props> = ({ lang, snapshot }) => {
   const { hardware, host, groups } = snapshot;
   const diskPct = host.disk_total_bytes > 0 ? (host.disk_used_bytes / host.disk_total_bytes) * 100 : 0;
+  const diskAvailable = host.physical_disk_available === true;
   const topDisk = [...groups]
     .sort((a, b) => b.disk_read_bps + b.disk_write_bps - (a.disk_read_bps + a.disk_write_bps))
     .filter((g) => g.disk_read_bps + g.disk_write_bps > 1024)
@@ -49,12 +50,12 @@ export const StorageNetView: React.FC<Props> = ({ lang, snapshot }) => {
 
           <div className="grid grid-cols-2 gap-2 text-xs font-mono-num pt-1">
             <div className="panel-subtle p-2.5">
-              <div style={{ color: 'var(--ink-muted)' }}>{t(lang, 'Live Read', '实时读取')}</div>
-              <div className="font-semibold mt-0.5">{fmtRate(host.disk_read_bps)}</div>
+              <div style={{ color: 'var(--ink-muted)' }}>{t(lang, 'Physical read', '物理盘读取')}</div>
+              <div className="font-semibold mt-0.5">{diskAvailable ? fmtRate(host.disk_read_bps) : '—'}</div>
             </div>
             <div className="panel-subtle p-2.5">
-              <div style={{ color: 'var(--ink-muted)' }}>{t(lang, 'Live Write', '实时写入')}</div>
-              <div className="font-semibold mt-0.5">{fmtRate(host.disk_write_bps)}</div>
+              <div style={{ color: 'var(--ink-muted)' }}>{t(lang, 'Physical write', '物理盘写入')}</div>
+              <div className="font-semibold mt-0.5">{diskAvailable ? fmtRate(host.disk_write_bps) : '—'}</div>
             </div>
           </div>
         </div>
@@ -99,11 +100,14 @@ export const StorageNetView: React.FC<Props> = ({ lang, snapshot }) => {
 
       <div className="panel p-4">
         <div className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: 'var(--ink-secondary)' }}>
-          {t(lang, 'Active Disk I/O Processes', '当前活跃磁盘读写应用')}
+          {t(lang, 'Process I/O · not physical disk activity', '应用逻辑 I/O · 不代表物理盘吞吐')}
+          {host.logical_read_bps != null && host.logical_write_bps != null && (
+            <span className="ml-4 font-mono-num">R {fmtRate(host.logical_read_bps)} · W {fmtRate(host.logical_write_bps)}</span>
+          )}
         </div>
         {topDisk.length === 0 ? (
           <div className="text-xs py-4 text-center" style={{ color: 'var(--ink-muted)' }}>
-            {t(lang, 'Disk is currently quiet.', '当前无明显磁盘读写活动。')}
+            {t(lang, 'No significant process I/O sampled.', '当前未观测到显著的进程 I/O。')}
           </div>
         ) : (
           <table className="w-full text-xs">

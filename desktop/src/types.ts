@@ -8,6 +8,8 @@ export type NavTab =
   | 'storage'
   | 'power'
   | 'processes'
+  | 'events'
+  | 'developer'
   | 'settings';
 
 export interface HardwareProfile {
@@ -62,6 +64,14 @@ export interface HostTelemetry {
   swap_used: number;
   swap_total: number;
   mem_pressure: number;
+  commit_bytes?: number | null;
+  commit_limit_bytes?: number | null;
+  pages_in_per_sec?: number | null;
+  pagefile_available?: boolean | null;
+  physical_disk_available?: boolean | null;
+  logical_read_bps?: number | null;
+  logical_write_bps?: number | null;
+  idle_secs?: number | null;
 
   gpu_pct?: number | null;
   gpu_renderer_pct?: number | null;
@@ -185,6 +195,14 @@ export interface DaemonHealth {
   self_mem_bytes: number;
   sample_interval_secs: number;
   total_samples: number;
+  last_persisted_ts?: number | null;
+  write_failures?: number;
+  recent?: {
+    minutes: number;
+    mean_cpu: number | null;
+    mean_ram: number | null;
+    max_pressure: number | null;
+  } | null;
   db_path: string;
   db_size_bytes: number;
   hot_rows: number;
@@ -228,6 +246,8 @@ export interface TimelinePoint {
   mem_compressed: number;
   mem_physical: number;
   swap_used: number;
+  pagefile_available: boolean | null;
+  physical_disk_available: boolean | null;
   mem_pressure: number;
   gpu_pct?: number | null;
   disk_read_bps: number;
@@ -289,7 +309,72 @@ export interface TimelineBundle {
   to_ts: number;
 }
 
-export interface DailyEnergyRow {
+export interface Episode {
+  id: number;
+  start_ts: number;
+  end_ts: number;
+  kind: string;
+  scope?: string | null;
+  severity: string;
+  title: string;
+  summary: string;
+  count: number;
+  peak_value: number;
+  primary_app_name: string | null;
+}
+
+export interface Replay {
+  ts: number;
+  resolution_secs: number;
+  points: TimelinePoint[];
+  apps: RangeAppSummary[];
+  before_cpu: number | null;
+  after_cpu: number | null;
+  baseline_cpu: number | null;
+  saved: boolean;
+}
+
+export interface SystemEvent {
+  ts: number;
+  provider: string;
+  event_id: number;
+  level: string;
+  summary: string;
+}
+
+export interface Profile {
+  kind: 'app' | 'project';
+  key: string;
+  name: string;
+  observed_secs: number;
+  starts: number;
+  cpu_avg: number;
+  cpu_peak: number;
+  mem_avg: number;
+  mem_peak: number;
+  io_bytes: number;
+  last_ts: number;
+  version: string | null;
+  version_changes: number;
+  previous_cpu_avg: number | null;
+  previous_mem_avg: number | null;
+  previous_version: string | null;
+}
+
+interface EnergyBreakdown {
+  peak_ts: number | null;
+  cpu_wh: number | null;
+  gpu_wh: number | null;
+  idle_wh: number | null;
+  active_wh: number | null;
+  measured_secs: number;
+  idle_secs: number;
+  busy_secs: number;
+  estimated_wh: number;
+  estimated_secs: number;
+}
+
+export interface DailyEnergyRow extends EnergyBreakdown {
   day: string;
   day_ts: number;
   active_secs: number;
@@ -302,7 +387,7 @@ export interface DailyEnergyRow {
   net_bytes: number;
 }
 
-export interface MonthlyEnergyRow {
+export interface MonthlyEnergyRow extends EnergyBreakdown {
   month: string;
   active_secs: number;
   energy_wh: number;
@@ -311,6 +396,10 @@ export interface MonthlyEnergyRow {
 }
 
 export interface EnergyLedger {
+  peak_ts: number | null;
+  all_time_measured_secs: number;
+  all_time_estimated_secs: number;
+  all_time_estimated_wh: number;
   today_wh: number;
   today_active_secs: number;
   month_wh: number;

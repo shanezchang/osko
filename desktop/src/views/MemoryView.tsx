@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
+import { usePolling } from '../usePolling';
 import { api } from '../api';
 import { SparkChart } from '../components/SparkChart';
 import { fmtBytes, fmtDeltaBytes, t } from '../i18n';
@@ -22,25 +23,17 @@ export const MemoryView: React.FC<Props> = ({ lang, snapshot, refreshTick }) => 
   const [hours, setHours] = useState(1);
   const [growth, setGrowth] = useState<MemoryGrowthEntry[]>([]);
 
-  useEffect(() => {
-    let cancelled = false;
-    let seq = 0;
-    const load = () => {
-      const reqId = ++seq;
-      api
-        .getMemoryGrowth(hours, 20)
-        .then((res) => {
-          if (!cancelled && reqId === seq) setGrowth(res);
-        })
-        .catch(() => {});
-    };
-    load();
-    const timer = setInterval(load, 10000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [hours, refreshTick]);
+  const [error, setError] = useState('');
+  const request = React.useRef(0);
+  usePolling(useCallback(async () => {
+    const id = ++request.current;
+    try {
+      const data = await api.getMemoryGrowth(hours, 20);
+      if (request.current === id) { setGrowth(data); setError(''); }
+    } catch (e) {
+      if (request.current === id) setError(String(e));
+    }
+  }, [hours, refreshTick]), 10000);
 
   const usedPct = host.mem_physical > 0 ? (host.mem_used / host.mem_physical) * 100 : 0;
 
@@ -57,14 +50,17 @@ export const MemoryView: React.FC<Props> = ({ lang, snapshot, refreshTick }) => 
             </div>
           </div>
           <div className="text-xs font-mono-num text-right" style={{ color: 'var(--ink-muted)' }}>
-            <div>Swap: {fmtBytes(host.swap_used)} / {fmtBytes(host.swap_total)}</div>
-            <div>{t(lang, 'Available', '可用')}: {fmtBytes(host.mem_cached)}</div>
+            <div>{t(lang, 'Page file', '分页文件')}: {host.pagefile_available ? `${fmtBytes(host.swap_used)} / ${fmtBytes(host.swap_total)}` : '—'}</div>
+            <div>{t(lang, 'Available', '可用')}: {fmtBytes(Math.max(0, host.mem_physical - host.mem_used))}</div>
           </div>
         </div>
-
+        <div className="flex justify-between gap-3 text-xs font-mono-num">
+          <span>{t(lang, 'Committed / Limit', '系统已提交 / 上限')} · {host.commit_bytes != null && host.commit_limit_bytes != null ? `${fmtBytes(host.commit_bytes)} / ${fmtBytes(host.commit_limit_bytes)}` : '—'}</span>
+          <span>{t(lang, 'Pages read from disk / s', '每秒从磁盘读入页数')} · {host.pages_in_per_sec?.toFixed(1) ?? '—'}</span>
+        </div>
         <div className="h-3 rounded overflow-hidden" style={{ backgroundColor: 'var(--surface)' }}>
           <div
-            className="h-full transition-all"
+            className="h-full transition-[width]"
             style={{
               width: `${Math.min(100, usedPct)}%`,
               backgroundColor: usedPct >= 88 ? 'var(--vermilion)' : 'var(--blue)',
@@ -76,7 +72,8 @@ export const MemoryView: React.FC<Props> = ({ lang, snapshot, refreshTick }) => 
       <div className="panel p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--ink-secondary)' }}>
-            {t(lang, 'Sustained Net Memory Growth (Leak Detector)', '持续内存净增长排行（泄漏监测）')}
+            {t(lang, 'Memory growth · not proof of a leak', '内存变化排行 · 净增长不代表泄漏')}
+            {error && <div role="alert" className="text-[var(--vermilion)]">{error}</div>}
           </div>
           <div className="flex items-center gap-1.5">
             {WINDOWS.map((w) => (

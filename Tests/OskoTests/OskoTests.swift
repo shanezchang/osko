@@ -145,11 +145,90 @@ final class OskoTests: XCTestCase {
         XCTAssertEqual(incidents.first?.primaryAppName, "DemoApp")
 
         let totals = await reader.queryWindowTotals(from: 900, to: 1200)
-        XCTAssertGreaterThan(totals.diskReadBytes, 0)
-        XCTAssertGreaterThan(totals.energyWh, 0)
+        XCTAssertEqual(totals.diskReadBytes, 184_320)
+        XCTAssertEqual(totals.energyWh, 0.795, accuracy: 1e-9)
+        XCTAssertNil(totals.peakPowerWatts) // Legacy minute averages are not samples.
 
         let diskSorted = await reader.queryRangeTopApps(from: 900, to: 1200, limit: 10, sortBy: .disk)
         XCTAssertEqual(diskSorted.first?.name, "DemoApp")
+    }
+
+    func testWindowTotalsRespectSystemIntervalsAndObservedPeaks() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("osko-intervals-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(tmp.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+
+        let schema = """
+        CREATE TABLE system_minute (
+            ts INTEGER PRIMARY KEY, sample_count INTEGER, power_watts REAL, active_secs REAL,
+            measured_secs REAL, disk_secs REAL, energy_wh REAL, power_peak_w REAL, peak_ts INTEGER,
+            disk_read_bps REAL DEFAULT 10, disk_write_bps REAL DEFAULT 20,
+            net_in_bps REAL DEFAULT 30, net_out_bps REAL DEFAULT 40
+        );
+        INSERT INTO system_minute (ts, sample_count, power_watts, active_secs, measured_secs,
+                                   disk_secs, energy_wh, power_peak_w, peak_ts) VALUES
+            (3540, 4, 90, 8, 4, 4, 0.10, 120, 3597), (3600, 3, 72, 10, 5, 5, 0.10, 80, 3640),
+            (3720, 6, 60, NULL, NULL, NULL, NULL, NULL, NULL), (3780, 8, NULL, 40, 0, 30, 0, NULL, NULL);
+        CREATE TABLE system_hour AS SELECT *, 1 AS minutes, (1 << 59) AS minute_mask FROM system_minute WHERE ts = 3540;
+        UPDATE system_hour SET ts = 0;
+        CREATE TABLE system_hot (
+            ts INTEGER PRIMARY KEY, power_watts REAL, dt_secs REAL, carry_secs REAL,
+            physical_disk_available INTEGER, cpu_power_watts REAL DEFAULT 10, gpu_power_watts REAL DEFAULT 20,
+            disk_read_bps REAL DEFAULT 10, disk_write_bps REAL DEFAULT 20,
+            net_in_bps REAL DEFAULT 30, net_out_bps REAL DEFAULT 40
+        );
+        INSERT INTO system_hot (ts, power_watts, dt_secs, carry_secs, physical_disk_available) VALUES
+            (3625, NULL, 5, 0, 0), (3640, 80, 1.5, 0, 1), (3658, 12, 2, 0, 1),
+            (3661, 144, 2.5, 1.5, 1), (3663, 36, 2, 0, 1), (3668, NULL, 5, 0, 0),
+            (3670, 0, 2, 0, 1), (3682, 150, 0, 0, 1), (3905, 72, NULL, NULL, NULL);
+        """
+        XCTAssertEqual(sqlite3_exec(db, schema, nil, nil, nil), SQLITE_OK)
+        let reader = TelemetrySQLiteReader(dbPath: tmp.path)
+
+        // One hour + one minute + live tail. The minute already includes 1.5 s of the 144 W sample.
+        let total = await reader.queryWindowTotals(from: 0, to: 3668)
+        XCTAssertEqual(total.energyWh, 0.26, accuracy: 1e-9)
+        XCTAssertEqual(total.peakPowerWatts, 144)
+        XCTAssertEqual(total.diskReadBytes, 120)
+        XCTAssertEqual(total.diskWriteBytes, 240)
+        XCTAssertEqual(total.netInBytes, 780)
+        XCTAssertEqual(total.netOutBytes, 1040)
+
+        let pruned = await reader.queryWindowTotals(from: 3590, to: 3598)
+        XCTAssertEqual(pruned.energyWh, 0)
+        XCTAssertEqual(pruned.peakPowerWatts, 120)
+        let beforePeak = await reader.queryWindowTotals(from: 3590, to: 3596)
+        XCTAssertNil(beforePeak.peakPowerWatts)
+        let minute = await reader.queryWindowTotals(from: 3600, to: 3660)
+        XCTAssertEqual(minute.energyWh, 0.10, accuracy: 1e-9)
+        XCTAssertEqual(minute.peakPowerWatts, 80)
+        let clipped = await reader.queryWindowTotals(from: 3659, to: 3662)
+        XCTAssertEqual(clipped.energyWh, 0.09, accuracy: 1e-9)
+        XCTAssertEqual(clipped.peakPowerWatts, 144)
+
+        let missing = await reader.queryWindowTotals(from: 3664, to: 3668)
+        XCTAssertEqual(missing.energyWh, 0)
+        XCTAssertNil(missing.peakPowerWatts)
+        XCTAssertEqual(missing.diskReadBytes, 0)
+        XCTAssertEqual(missing.netInBytes, 120)
+        let zero = await reader.queryWindowTotals(from: 3669, to: 3670)
+        XCTAssertEqual(zero.peakPowerWatts, 0)
+        let resumed = await reader.queryWindowTotals(from: 3671, to: 3682)
+        XCTAssertEqual(resumed.energyWh, 0)
+        XCTAssertEqual(resumed.peakPowerWatts, 150)
+
+        let migrated = await reader.queryWindowTotals(from: 3720, to: 3905)
+        XCTAssertEqual(migrated.energyWh, 0.6, accuracy: 1e-9)
+        XCTAssertNil(migrated.peakPowerWatts)
+
+        XCTAssertEqual(sqlite3_exec(db, "DELETE FROM system_minute WHERE ts = 3540", nil, nil, nil), SQLITE_OK)
+        let sparse = await reader.queryWindowTotals(from: 3540, to: 3600)
+        XCTAssertEqual(sparse.energyWh, 0.10, accuracy: 1e-9)
+        let partial = await reader.queryWindowTotals(from: 3541, to: 3600)
+        XCTAssertEqual(partial.energyWh, 0)
     }
 
     @MainActor

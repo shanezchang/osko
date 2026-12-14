@@ -12,6 +12,7 @@ use collectors as platform;
 use win_collectors as platform;
 
 use anyhow::{Context, Result, bail};
+use osko_core::db::profiles::ProfileTracker;
 use osko_core::db::{DbStats, TelemetryDb};
 use osko_core::incidents::IncidentDetector;
 use osko_core::ipc::{LocalListener, LocalStream, bind_private_socket};
@@ -231,6 +232,9 @@ fn main() -> Result<()> {
     let mut engine = CollectorEngine::new();
     let mut minute_acc = MinuteAccumulator::new();
     let mut detector = IncidentDetector::new();
+    let mut profiles = ProfileTracker::default();
+    let mut last_persisted_ts = None;
+    let mut write_failures = 0u64;
 
     // Baseline warmup sample so first published snapshot has valid CPU/IO deltas
     let _ = engine.sample(false);
@@ -245,6 +249,7 @@ fn main() -> Result<()> {
     let mut recent_incidents = db
         .query_recent_incidents(started_ts - 86_400, 30)
         .unwrap_or_default();
+    let mut recent = db.recent_coverage(started_ts).ok();
     let mut last_sample_instant = Instant::now();
 
     while RUNNING.load(Ordering::SeqCst) {
@@ -255,26 +260,45 @@ fn main() -> Result<()> {
             client_seen_ms > 0 && now_mono_ms.saturating_sub(client_seen_ms) <= 12_000;
         let target_interval_secs: u64 = if client_active { 2 } else { 5 };
 
-        let dt_secs = last_sample_instant.elapsed().as_secs_f64().max(0.5);
+        let elapsed = tick_start.duration_since(last_sample_instant).as_secs_f64();
         last_sample_instant = tick_start;
-
+        // First sample and long pauses do not describe the unobserved interval.
+        let dt_secs = if total_samples == 0 || elapsed > 10.0 { 0.0 } else { elapsed };
         let res = engine.sample(client_active);
         total_samples += 1;
 
-        let due_hot = last_hot_write
-            .map(|t| t.elapsed() >= Duration::from_secs(5))
-            .unwrap_or(true);
-        if due_hot {
-            let top_persist = select_top_groups_for_persistence(&res.groups);
-            if let Err(err) = db.write_hot(&res.host, &top_persist) {
+        let due_apps = last_hot_write.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        let top_persist = if due_apps {
+            select_top_groups_for_persistence(&res.groups)
+        } else {
+            Vec::new()
+        };
+        match db.write_hot_with_interval(&res.host, &top_persist, dt_secs) {
+            Ok(()) => {
+                last_persisted_ts = Some(res.host.ts);
+                if due_apps {
+                    last_hot_write = Some(tick_start);
+                }
+            }
+            Err(err) => {
+                write_failures += 1;
                 eprintln!("[oskod] write_hot error: {err:#}");
             }
-            last_hot_write = Some(tick_start);
+        }
+        if let Err(err) = profiles.observe(&mut db, res.host.ts, dt_secs, &res.groups, &res.dev_services) {
+            write_failures += 1;
+            eprintln!("[oskod] profile write error: {err:#}");
         }
 
         if let Some((sys_row, app_rows)) = minute_acc.push(&res.host, &res.groups, dt_secs) {
             if let Err(err) = db.write_minute(&sys_row, &app_rows) {
+                write_failures += 1;
                 eprintln!("[oskod] write_minute error: {err:#}");
+            }
+            recent = db.recent_coverage(res.host.ts).ok();
+            if let Err(err) = db.finish_captures(res.host.ts) {
+                write_failures += 1;
+                eprintln!("[oskod] close capture error: {err:#}");
             }
             cached_stats = db.query_stats();
             last_stats_refresh = tick_start;
@@ -284,15 +308,19 @@ fn main() -> Result<()> {
         if current_hour > last_rolled_hour {
             match db.rollup_pending_hours(current_hour) {
                 Ok(_) => last_rolled_hour = current_hour,
-                Err(err) => eprintln!("[oskod] rollup_pending_hours error: {err:#}"),
+                Err(err) => {
+                    write_failures += 1;
+                    eprintln!("[oskod] rollup_pending_hours error: {err:#}");
+                }
             }
         }
 
         let new_incidents = detector.observe(&res.host, &res.groups);
         if !new_incidents.is_empty() {
             for inc in &new_incidents {
-                if let Err(err) = db.insert_incident(inc) {
-                    eprintln!("[oskod] insert_incident error: {err:#}");
+                if let Err(err) = record_incident(&mut db, inc) {
+                    write_failures += 1;
+                    eprintln!("[oskod] incident write error: {err:#}");
                 }
             }
             recent_incidents = db
@@ -303,7 +331,8 @@ fn main() -> Result<()> {
         }
 
         if last_prune.elapsed() >= Duration::from_secs(600) {
-            if let Err(err) = db.prune(res.host.ts) {
+            if let Err(err) = db.finish_captures(res.host.ts).and_then(|()| db.prune(res.host.ts)) {
+                write_failures += 1;
                 eprintln!("[oskod] prune error: {err:#}");
             }
             last_prune = tick_start;
@@ -323,6 +352,9 @@ fn main() -> Result<()> {
             self_mem_bytes: res.self_mem_bytes,
             sample_interval_secs: target_interval_secs,
             total_samples,
+            last_persisted_ts,
+            write_failures,
+            recent,
             db_path: db_path_str.clone(),
             db_size_bytes: cached_stats.size_bytes,
             hot_rows: cached_stats.hot_rows,
@@ -359,14 +391,31 @@ fn main() -> Result<()> {
         }
     }
 
-    if let Some((sys_row, app_rows)) = minute_acc.flush() {
-        let _ = db.write_minute(&sys_row, &app_rows);
+    if let Some((sys_row, app_rows)) = minute_acc.flush()
+        && let Err(err) = db.write_minute(&sys_row, &app_rows)
+    {
+        eprintln!("[oskod] final minute write error: {err:#}");
+    }
+    if let Err(err) = profiles.flush(&mut db) {
+        eprintln!("[oskod] final profile write error: {err:#}");
     }
     for inc in detector.flush_active() {
-        let _ = db.insert_incident(&inc);
+        if let Err(err) = record_incident(&mut db, &inc) {
+            eprintln!("[oskod] final incident write error: {err:#}");
+        }
     }
     let _ = ipc_thread.join();
     let _ = std::fs::remove_file(&sock_path);
+    Ok(())
+}
+
+fn record_incident(db: &mut TelemetryDb, inc: &osko_core::models::IncidentRecord) -> Result<()> {
+    let id = db.insert_incident(inc)?;
+    if inc.severity == "critical" {
+        let mut recorded = inc.clone();
+        recorded.id = id;
+        db.preserve_incident(&recorded)?;
+    }
     Ok(())
 }
 

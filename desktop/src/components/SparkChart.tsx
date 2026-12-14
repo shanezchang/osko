@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React from 'react';
 
 export interface SeriesConfig {
   label: string;
@@ -30,7 +30,6 @@ export const SparkChart: React.FC<SparkChartProps> = ({
   brushRange = null,
   onBrushChange,
 }) => {
-  const uid = useId();
   const [draggingStart, setDraggingStart] = React.useState<number | null>(null);
   const count = Math.max(0, ...series.map((s) => s.values.length));
 
@@ -183,8 +182,33 @@ export const SparkChart: React.FC<SparkChartProps> = ({
     );
   }
 
+  const position = Math.max(0, Math.min(hoverIndex ?? count - 1, count - 1));
+  const interactive = !!onHoverIndex;
+  const current = series.map((s) => `${s.label}: ${s.values[position]?.toFixed(2) ?? '—'}`).join(', ');
   return (
     <svg
+      role={interactive ? 'slider' : 'img'}
+      aria-label={interactive ? series.map((s) => s.label).join(', ') : current}
+      tabIndex={interactive ? 0 : undefined}
+      aria-valuemin={interactive ? 0 : undefined}
+      aria-valuemax={interactive ? count - 1 : undefined}
+      aria-valuenow={interactive ? position : undefined}
+      aria-valuetext={interactive ? current : undefined}
+      onFocus={() => { if (interactive) onHoverIndex(position); }}
+      onBlur={() => onHoverIndex?.(null)}
+      onKeyDown={(e) => {
+        if (!interactive) return;
+        const target: Record<string, number> = { ArrowLeft: position - 1, ArrowRight: position + 1, Home: 0, End: count - 1 };
+        if (e.key === 'Escape') { onBrushChange?.(null); onHoverIndex(null); return; }
+        if (!(e.key in target)) return;
+        e.preventDefault();
+        const next = Math.min(count - 1, Math.max(0, target[e.key]));
+        if (e.shiftKey && onBrushChange) {
+          const anchor = brushRange ? (position === brushRange[0] ? brushRange[1] : brushRange[0]) : position;
+          onBrushChange(anchor === next ? null : [Math.min(anchor, next), Math.max(anchor, next)]);
+        }
+        onHoverIndex(next);
+      }}
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
       className="w-full block cursor-crosshair select-none"
@@ -197,15 +221,6 @@ export const SparkChart: React.FC<SparkChartProps> = ({
       onMouseDown={handleMouseDown}
       onMouseUp={handleMouseUp}
     >
-      <defs>
-        {series.map((s, si) => (
-          <linearGradient key={si} id={`${uid}-g-${si}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={s.color} stopOpacity="0.22" />
-            <stop offset="100%" stopColor={s.color} stopOpacity="0.01" />
-          </linearGradient>
-        ))}
-      </defs>
-
       {[0.25, 0.5, 0.75].map((frac) => {
         const y = padT + innerH * frac;
         return (
@@ -238,15 +253,18 @@ export const SparkChart: React.FC<SparkChartProps> = ({
         <g key={si}>
           {buildSegments(s.values).map((seg, segIdx) => (
             <React.Fragment key={segIdx}>
-              {s.fill !== false && seg.area && (
-                <path d={seg.area} fill={`url(#${uid}-g-${si})`} />
+              {series.length === 1 && s.fill !== false && seg.area && (
+                <path d={seg.area} fill={s.color} fillOpacity="0.08" />
               )}
               {seg.line && (
                 <path
                   d={seg.line}
                   fill="none"
                   stroke={s.color}
-                  strokeWidth="1.75"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={si === 1 ? '5 3' : undefined}
                   vectorEffect="non-scaling-stroke"
                 />
               )}

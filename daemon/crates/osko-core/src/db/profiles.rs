@@ -1,0 +1,977 @@
+//! Coverage of complete collector snapshots, independent of the Top-N history tiers.
+//! Intervals are right-closed: the rates at `ts` describe the interval ending at `ts`.
+use super::{MINUTE_RETENTION_SECS, TelemetryDb};
+use crate::models::{AppGroup, DevService};
+use anyhow::Result;
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, mpsc};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Profile {
+    pub kind: String,
+    pub key: String,
+    pub name: String,
+    pub observed_secs: u64,
+    pub starts: u64,
+    pub cpu_avg: f64,
+    pub cpu_peak: f64,
+    pub mem_avg: u64,
+    pub mem_peak: u64,
+    pub io_bytes: u64,
+    pub last_ts: i64,
+    pub version: Option<String>,
+    pub version_changes: u64,
+    pub previous_cpu_avg: Option<f64>,
+    pub previous_mem_avg: Option<u64>,
+    pub previous_version: Option<String>,
+}
+
+impl TelemetryDb {
+    pub(super) fn migrate_profiles(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS profile_entities (
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
+                UNIQUE(kind, key)
+            );
+            CREATE TABLE IF NOT EXISTS profile_versions (
+                id INTEGER PRIMARY KEY, entity INTEGER NOT NULL, version TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS profile_versions_entity ON profile_versions(entity, id);
+            CREATE TABLE IF NOT EXISTS profile_usage (
+                hourly INTEGER NOT NULL, last_ts INTEGER NOT NULL, entity INTEGER NOT NULL,
+                first_ts INTEGER NOT NULL, seconds REAL NOT NULL, starts INTEGER NOT NULL,
+                cpu_seconds REAL NOT NULL, cpu_peak REAL NOT NULL,
+                mem_seconds REAL NOT NULL, mem_peak INTEGER NOT NULL, io_bytes REAL NOT NULL,
+                version_id INTEGER, changes INTEGER NOT NULL,
+                PRIMARY KEY (hourly, last_ts, entity)
+            ) WITHOUT ROWID;",
+        )?;
+        Ok(())
+    }
+
+    /// Compare (from_ts, to_ts] with (from_ts - span, from_ts]. Only include
+    /// fully covered batches at a cut edge: never prorate a peak, launch or idle
+    /// gap. For exact historical edges align to hours (minutes for recent data).
+    pub fn query_profiles(&self, from_ts: i64, to_ts: i64) -> Result<Vec<Profile>> {
+        if to_ts <= from_ts || !self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='profile_usage')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            // A read-only client can be newer than the daemon. Top-N is not coverage.
+            return Ok(Vec::new());
+        }
+        let prior = from_ts.saturating_sub(to_ts.saturating_sub(from_ts));
+        let mut stmt = self.conn.prepare(
+            "WITH totals AS (
+                SELECT entity, last_ts > ?1 AS current_window,
+                       SUM(seconds) AS secs, SUM(starts) AS starts,
+                       SUM(cpu_seconds) / NULLIF(SUM(seconds), 0) AS cpu_avg,
+                       MAX(cpu_peak) AS cpu_peak,
+                       SUM(mem_seconds) / NULLIF(SUM(seconds), 0) AS mem_avg,
+                       MAX(mem_peak) AS mem_peak, SUM(io_bytes) AS io_bytes,
+                       MAX(last_ts) AS last_seen, MAX(version_id) AS version_id,
+                       SUM(changes) AS changes
+                FROM profile_usage
+                WHERE hourly IN (0, 1) AND last_ts > ?3 AND last_ts <= ?2
+                  AND first_ts >= CASE WHEN last_ts > ?1 THEN ?1 ELSE ?3 END
+                GROUP BY entity, current_window
+            )
+            SELECT e.kind, e.key, e.name, c.secs, c.starts, c.cpu_avg, c.cpu_peak,
+                   c.mem_avg, c.mem_peak, c.io_bytes, c.last_seen, v.version, c.changes,
+                   p.cpu_avg, p.mem_avg, pv.version
+            FROM totals c
+            JOIN profile_entities e ON e.id = c.entity
+            LEFT JOIN totals p ON p.entity = c.entity AND p.current_window = 0
+            LEFT JOIN profile_versions v ON v.id = c.version_id
+            LEFT JOIN profile_versions pv ON pv.id = p.version_id
+            WHERE c.current_window = 1
+            ORDER BY c.secs DESC, c.last_seen DESC, e.kind, e.key",
+        )?;
+        let rows = stmt.query_map(params![from_ts, to_ts, prior], |r| {
+            Ok(Profile {
+                kind: r.get(0)?,
+                key: r.get(1)?,
+                name: r.get(2)?,
+                observed_secs: r.get::<_, f64>(3)?.round() as u64,
+                starts: r.get(4)?,
+                cpu_avg: r.get::<_, Option<f64>>(5)?.unwrap_or_default(),
+                cpu_peak: r.get(6)?,
+                mem_avg: r.get::<_, Option<f64>>(7)?.unwrap_or_default().round() as u64,
+                mem_peak: r.get(8)?,
+                io_bytes: r.get::<_, f64>(9)?.round() as u64,
+                last_ts: r.get(10)?,
+                version: r.get(11)?,
+                version_changes: r.get(12)?,
+                previous_cpu_avg: r.get(13)?,
+                previous_mem_avg: r.get::<_, Option<f64>>(14)?.map(|n| n.round() as u64),
+                previous_version: r.get(15)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+type Identity = (&'static str, String);
+type Process = (i32, u64); // PID, creation time in microseconds
+
+#[derive(Default)]
+struct Sample<'a> {
+    name: &'a str,
+    processes: Vec<Process>,
+    cpu: f64,
+    mem: u64,
+    bps: f64,
+    executable: Option<&'a str>,
+    package_version: Option<&'a str>,
+}
+
+// WindowsApps paths include <name>_<version>_<arch>_<resource>_<publisher>.
+// Package family, not the versioned installation directory, survives an upgrade.
+fn msix(path: &str) -> Option<(String, &str)> {
+    let mut parts = path.split(['/', '\\']);
+    parts.find(|p| p.eq_ignore_ascii_case("WindowsApps"))?;
+    let mut package = parts.next()?.split('_');
+    let (name, version, arch, _, publisher) = (
+        package.next()?,
+        package.next()?,
+        package.next()?,
+        package.next()?,
+        package.next()?,
+    );
+    if name.is_empty()
+        || publisher.is_empty()
+        || arch.is_empty()
+        || package.next().is_some()
+        || version.split('.').count() != 4
+        || !version.split('.').all(|s| s.parse::<u16>().is_ok())
+    {
+        return None;
+    }
+    Some((
+        format!("msix:{name}_{publisher}").to_ascii_lowercase(),
+        version,
+    ))
+}
+
+fn rate(n: f64) -> f64 {
+    if n.is_finite() { n.max(0.0) } else { 0.0 }
+}
+
+// Normalize collector-provided absolute paths without touching the filesystem.
+// Unix case is significant. A project key is a directory, never a command line.
+fn project(cwd: &str) -> Option<(String, &str)> {
+    let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
+    if cwd.starts_with('/') {
+        let path = cwd.trim_end_matches('/');
+        return (!path.is_empty()).then(|| (path.to_owned(), path.rsplit('/').next().unwrap()));
+    }
+    let bytes = cwd.as_bytes();
+    if !cwd.starts_with(r"\\")
+        && !matches!(bytes, [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..])
+    {
+        return None;
+    }
+    let path = cwd.trim_end_matches(['/', '\\']);
+    let (_, name) = path.rsplit_once(['/', '\\'])?;
+    Some((path.replace('/', "\\").to_ascii_lowercase(), name))
+}
+
+fn snapshot<'a>(
+    groups: &'a [AppGroup],
+    services: &'a [DevService],
+) -> HashMap<Identity, Sample<'a>> {
+    let mut out = HashMap::with_capacity(groups.len() + services.len());
+    let mut io: HashMap<_, _> = services.iter().map(|s| (s.pid, None)).collect();
+    let mut seen = std::collections::HashSet::with_capacity(groups.len());
+    for group in groups {
+        if group.key.is_empty() || !seen.insert(&group.key) {
+            continue;
+        }
+        let (key, package_version) = group
+            .bundle_path
+            .as_deref()
+            .or_else(|| group.key.strip_prefix("app:"))
+            .and_then(msix)
+            .map_or_else(|| (group.key.clone(), None), |(key, v)| (key, Some(v)));
+        let sample = out.entry(("app", key)).or_insert_with(|| Sample {
+            name: &group.name,
+            processes: Vec::with_capacity(group.processes.len()),
+            executable: if package_version.is_some() {
+                None
+            } else {
+                version_source(group)
+            },
+            package_version,
+            ..Default::default()
+        });
+        // Old and new package processes can overlap during an update.
+        if sample.package_version != package_version {
+            sample.package_version = None;
+        }
+        sample.cpu += rate(group.cpu_instant);
+        sample.mem = sample.mem.saturating_add(group.mem_bytes);
+        sample.bps += rate(group.disk_read_bps) + rate(group.disk_write_bps);
+        for p in &group.processes {
+            let process = (p.pid, p.started_us);
+            sample.processes.push(process);
+            if let Some(measured) = io.get_mut(&p.pid) {
+                let bps = rate(p.disk_read_bps.unwrap_or_default())
+                    + rate(p.disk_write_bps.unwrap_or_default());
+                *measured = Some((p.started_us, bps));
+            }
+        }
+    }
+    for s in services {
+        let Some((path, name)) = s.cwd.as_deref().and_then(project) else {
+            continue;
+        };
+        let process = (s.pid, s.started_us);
+        // Ignore stale service rows for a recycled PID. Consume each matched
+        // process once even if it advertises several services or ports.
+        if let Some(Some((born, _))) = io.get(&s.pid)
+            && *born != s.started_us
+        {
+            continue;
+        }
+        let Some(measured) = io.remove(&s.pid) else {
+            continue;
+        };
+        let bps = measured.map_or(0.0, |(_, value)| value);
+        let entry = out.entry(("project", path)).or_insert_with(|| Sample {
+            name,
+            ..Default::default()
+        });
+        entry.processes.push(process);
+        entry.cpu += rate(s.cpu_pct);
+        entry.mem = entry.mem.saturating_add(s.mem_bytes);
+        entry.bps += bps;
+    }
+    out
+}
+
+#[derive(Default)]
+struct Batch {
+    name: String,
+    first_ts: i64,
+    last_ts: i64,
+    seconds: f64,
+    starts: u64,
+    cpu_seconds: f64,
+    cpu_peak: f64,
+    mem_seconds: f64,
+    mem_peak: u64,
+    io_bytes: f64,
+    versions: Vec<Arc<str>>,
+}
+
+impl Batch {
+    fn add(
+        &mut self,
+        sample: &Sample<'_>,
+        ts: i64,
+        seconds: f64,
+        start: bool,
+        version: Option<Arc<str>>,
+    ) {
+        self.last_ts = ts;
+        self.seconds += seconds;
+        self.starts += u64::from(start);
+        self.cpu_seconds += sample.cpu * seconds;
+        self.cpu_peak = self.cpu_peak.max(sample.cpu);
+        self.mem_seconds += sample.mem as f64 * seconds;
+        self.mem_peak = self.mem_peak.max(sample.mem);
+        self.io_bytes += sample.bps * seconds;
+        if let Some(v) = version
+            && self.versions.last() != Some(&v)
+        {
+            self.versions.push(v);
+        }
+    }
+
+    // A version ID is monotone, so MAX(id) is the last *observed* version,
+    // including downgrades. Unknown versions neither erase history nor imply a change.
+    fn versions(&self, tx: &Transaction<'_>, entity: i64) -> Result<(Option<i64>, u64)> {
+        if self.versions.is_empty() {
+            return Ok((None, 0));
+        }
+        let mut known: Option<(i64, String)> = tx.prepare_cached(
+            "SELECT id, version FROM profile_versions WHERE entity = ?1 ORDER BY id DESC LIMIT 1"
+        )?.query_row([entity], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let mut changes = 0;
+        for version in &self.versions {
+            if known.as_ref().is_some_and(|(_, s)| s == version.as_ref()) {
+                continue;
+            }
+            changes += u64::from(known.is_some());
+            let id = tx
+                .prepare_cached(
+                    "INSERT INTO profile_versions(entity, version) VALUES (?1, ?2) RETURNING id",
+                )?
+                .query_row(params![entity, version.as_ref()], |r| r.get(0))?;
+            known = Some((id, version.to_string()));
+        }
+        Ok((known.map(|v| v.0), changes))
+    }
+}
+
+/// Only the current collector session can establish continuity. No PID or
+/// process command line is needed in the database.
+#[derive(Default)]
+pub struct ProfileTracker {
+    last_ts: Option<i64>,
+    previous: HashMap<Identity, Vec<Process>>,
+    pending: BTreeMap<i64, HashMap<Identity, Batch>>,
+    versions: VersionCache,
+}
+
+impl ProfileTracker {
+    pub fn observe(
+        &mut self,
+        db: &mut TelemetryDb,
+        ts: i64,
+        dt_secs: f64,
+        groups: &[AppGroup],
+        services: &[DevService],
+    ) -> Result<()> {
+        if ts < 0 {
+            return Ok(());
+        }
+        if self.pending.len() > 2 {
+            // A persistently failing store must not turn into an unbounded
+            // in-memory history. Retry the backlog before admitting more ticks.
+            self.previous.clear();
+            self.flush(db)?;
+        }
+        if self.last_ts.is_none() {
+            // Two indexed seeks. Do not replay an already committed interval
+            // after a restart or a wall-clock correction.
+            self.last_ts = db.conn.query_row(
+                "SELECT MAX(t) FROM (SELECT MAX(last_ts) AS t FROM profile_usage WHERE hourly=0
+                 UNION ALL SELECT MAX(last_ts) FROM profile_usage WHERE hourly=1)",
+                [],
+                |r| r.get(0),
+            )?;
+        }
+        if self.last_ts.is_some_and(|last| ts <= last) {
+            return Ok(());
+        }
+        let last = self.last_ts.unwrap_or(ts);
+        let wall = ts.saturating_sub(last);
+        // The collector normally ticks every 2 or 5 seconds. A suspended host,
+        // empty enumeration, invalid delta or clock jump establishes a new baseline.
+        let valid = !self.previous.is_empty()
+            && (1..=15).contains(&wall)
+            && dt_secs.is_finite()
+            && dt_secs > 0.0
+            && dt_secs <= 15.0
+            && (dt_secs - wall as f64).abs() <= 2.0;
+        let mut next = HashMap::with_capacity(groups.len() + services.len());
+        self.versions.poll(ts);
+        for (key, sample) in snapshot(groups, services) {
+            let previous = self.previous.get(&key);
+            let continuous = previous.is_some_and(|ids| {
+                ids.is_empty()
+                    || sample.processes.is_empty()
+                    || sample.processes.iter().any(|p| ids.contains(p))
+            });
+            // A launch belongs to the *group*, not each helper. A new key,
+            // changed cwd or disjoint PID set alone is not evidence of launch.
+            let oldest = sample.processes.iter().map(|p| p.1).min().unwrap_or(0);
+            let born = (oldest / 1_000_000) as i64;
+            let start = valid && !continuous && oldest > 0 && (last..=ts).contains(&born);
+            let version = sample.package_version.map(Arc::<str>::from).or_else(|| {
+                sample
+                    .executable
+                    .and_then(|path| self.versions.get(path, ts, start))
+            });
+            if valid && (continuous || start) {
+                let age = if start {
+                    ((ts - born) as f64 - (oldest % 1_000_000) as f64 / 1_000_000.0).max(0.0)
+                } else {
+                    wall as f64
+                };
+                let seconds = dt_secs.min(age);
+                let begin = ts - seconds.ceil() as i64;
+                let minute = (ts - 1).div_euclid(60) * 60;
+                // Split a tick crossing a minute/hour edge, counting a launch once.
+                let right = seconds.min((ts - minute) as f64);
+                if seconds > right {
+                    self.batch(minute - 60, &key, sample.name, begin).add(
+                        &sample,
+                        minute,
+                        seconds - right,
+                        start,
+                        None,
+                    );
+                }
+                self.batch(minute, &key, sample.name, begin.max(minute))
+                    .add(&sample, ts, right, start && seconds == right, version);
+            }
+            next.insert(key, sample.processes);
+        }
+        self.previous = next;
+        self.last_ts = Some(ts);
+        // Keep the leading fraction of the new minute in memory; otherwise a
+        // non-aligned sampling cadence would double the number of stored rows.
+        self.flush_before(db, ts.div_euclid(60) * 60)
+    }
+
+    fn batch(&mut self, minute: i64, key: &Identity, name: &str, first_ts: i64) -> &mut Batch {
+        self.pending
+            .entry(minute)
+            .or_default()
+            .entry(key.clone())
+            .or_insert_with(|| Batch {
+                name: name.to_string(),
+                first_ts,
+                ..Default::default()
+            })
+    }
+
+    pub fn flush(&mut self, db: &mut TelemetryDb) -> Result<()> {
+        self.flush_before(db, i64::MAX)
+    }
+
+    fn flush_before(&mut self, db: &mut TelemetryDb, before: i64) -> Result<()> {
+        if self.pending.range(..before).next().is_none() {
+            return Ok(());
+        }
+        let tx = db.conn.transaction()?;
+        {
+            let mut entity = tx.prepare_cached(
+                "INSERT INTO profile_entities(kind, key, name) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(kind, key) DO UPDATE SET name = excluded.name RETURNING id",
+            )?;
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO profile_usage(hourly, last_ts, entity, first_ts, seconds, starts,
+                   cpu_seconds, cpu_peak, mem_seconds, mem_peak, io_bytes, version_id, changes)
+                 VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for (_, rows) in self.pending.range(..before) {
+                for ((kind, key), b) in rows {
+                    let id =
+                        entity.query_row(params![kind, key, b.name], |r| r.get::<_, i64>(0))?;
+                    let (version, changes) = b.versions(&tx, id)?;
+                    insert.execute(params![
+                        b.last_ts,
+                        id,
+                        b.first_ts,
+                        b.seconds,
+                        b.starts,
+                        b.cpu_seconds,
+                        b.cpu_peak,
+                        b.mem_seconds,
+                        b.mem_peak.min(i64::MAX as u64),
+                        b.io_bytes,
+                        version,
+                        changes
+                    ])?;
+                }
+            }
+        }
+        // Move only whole hours. This also catches up after downtime. The two
+        // resolutions never overlap, even if the transaction is retried.
+        let cutoff = self
+            .last_ts
+            .unwrap_or_default()
+            .saturating_sub(MINUTE_RETENTION_SECS)
+            .div_euclid(3600)
+            * 3600;
+        tx.execute(
+            "INSERT INTO profile_usage(hourly, last_ts, entity, first_ts, seconds, starts,
+                cpu_seconds, cpu_peak, mem_seconds, mem_peak, io_bytes, version_id, changes)
+             SELECT 1, MAX(last_ts), entity, MIN(first_ts), SUM(seconds), SUM(starts),
+                SUM(cpu_seconds), MAX(cpu_peak), SUM(mem_seconds), MAX(mem_peak),
+                SUM(io_bytes), MAX(version_id), SUM(changes)
+             FROM profile_usage WHERE hourly=0 AND last_ts <= ?1
+             GROUP BY (last_ts-1)/3600, entity",
+            [cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM profile_usage WHERE hourly=0 AND last_ts <= ?1",
+            [cutoff],
+        )?;
+        tx.commit()?;
+        self.pending.retain(|minute, _| *minute >= before);
+        Ok(())
+    }
+}
+
+// Resolve metadata on one bounded worker, never on the collector thread. Both
+// positive and negative lookups are cached; a busy queue can retry next tick.
+#[derive(Default)]
+struct VersionCache {
+    worker: Option<VersionWorker>,
+    entries: HashMap<Arc<str>, (i64, Option<Arc<str>>)>,
+}
+
+struct VersionWorker {
+    requests: mpsc::SyncSender<(Arc<str>, i64)>,
+    results: mpsc::Receiver<(Arc<str>, i64, Option<Arc<str>>)>,
+}
+
+impl VersionWorker {
+    fn spawn() -> Option<Self> {
+        let (requests, rx) = mpsc::sync_channel::<(Arc<str>, i64)>(64);
+        let (tx, results) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("osko-versions".into())
+            .spawn(move || {
+                for (path, requested) in rx {
+                    let value = read_version(&path).map(Arc::<str>::from);
+                    if tx.send((path, requested, value)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { requests, results })
+    }
+}
+
+impl VersionCache {
+    fn poll(&mut self, ts: i64) {
+        if let Some(worker) = &self.worker {
+            for (path, requested, version) in worker.results.try_iter() {
+                if let Some((time, value)) = self.entries.get_mut(&path)
+                    && *time == requested
+                {
+                    *value = version;
+                }
+            }
+        }
+        self.entries
+            .retain(|_, (time, _)| ts.saturating_sub(*time) < 1800);
+    }
+
+    fn get(&mut self, path: &str, ts: i64, restarted: bool) -> Option<Arc<str>> {
+        if restarted {
+            self.entries.remove(path);
+        }
+        let old = self.entries.get(path);
+        let value = old.and_then(|(_, v)| v.clone());
+        if old.is_some_and(|(time, _)| ts.saturating_sub(*time) < 900) {
+            return value;
+        }
+        if self.worker.is_none() {
+            self.worker = VersionWorker::spawn();
+        }
+        let path: Arc<str> = path.into();
+        if self
+            .worker
+            .as_ref()?
+            .requests
+            .try_send((path.clone(), ts))
+            .is_ok()
+        {
+            self.entries.insert(path, (ts, value.clone()));
+        }
+        value
+    }
+}
+
+#[cfg(windows)]
+fn version_source(group: &AppGroup) -> Option<&str> {
+    use std::path::Path;
+    // bundle_path can be an install directory. Prefer the main executable,
+    // otherwise the oldest member rather than the CPU-sorted first process.
+    let path = group
+        .processes
+        .iter()
+        .filter_map(|p| {
+            let path = p.path.as_deref()?;
+            let matches = Path::new(path)
+                .file_stem()?
+                .to_str()?
+                .eq_ignore_ascii_case(&group.name);
+            Some((!matches, p.started_us, path))
+        })
+        .min()
+        .map(|(_, _, path)| path)
+        .or(group.bundle_path.as_deref())?;
+    (Path::new(path).is_absolute()
+        && !path.starts_with(r"\\")
+        && Path::new(path)
+            .extension()?
+            .to_str()?
+            .eq_ignore_ascii_case("exe"))
+    .then_some(path)
+}
+
+#[cfg(windows)]
+fn read_version(path: &str) -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "version")]
+    unsafe extern "system" {
+        fn GetFileVersionInfoSizeW(path: *const u16, handle: *mut u32) -> u32;
+        fn GetFileVersionInfoW(path: *const u16, handle: u32, len: u32, data: *mut c_void) -> i32;
+        fn VerQueryValueW(
+            data: *const c_void,
+            key: *const u16,
+            out: *mut *mut c_void,
+            len: *mut u32,
+        ) -> i32;
+    }
+    let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
+    // SAFETY: the NUL-terminated inputs and owned metadata buffer outlive all
+    // calls. The root value points into that buffer; copy the fixed DWORDs
+    // unaligned only after checking the returned size and signature.
+    unsafe {
+        let mut handle = 0;
+        let size = GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle);
+        if !(1..=1024 * 1024).contains(&size) {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(wide.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut root = std::ptr::null_mut();
+        let mut len = 0;
+        if VerQueryValueW(
+            data.as_ptr().cast(),
+            [b'\\' as u16, 0].as_ptr(),
+            &mut root,
+            &mut len,
+        ) == 0
+            || root.is_null()
+            || len < 16
+        {
+            return None;
+        }
+        let offset = root.addr().checked_sub(data.as_ptr().addr())?;
+        let fixed = data.get(offset..)?.get(..16)?;
+        let [signature, _, hi, lo] = fixed.as_ptr().cast::<[u32; 4]>().read_unaligned();
+        if signature != 0xfeef04bd || (hi == 0 && lo == 0) {
+            return None;
+        }
+        Some(format!(
+            "{}.{}.{}.{}",
+            hi >> 16,
+            hi & 0xffff,
+            lo >> 16,
+            lo & 0xffff
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn version_source(group: &AppGroup) -> Option<&str> {
+    group
+        .bundle_path
+        .as_deref()
+        .filter(|p| p.starts_with('/') && p.ends_with(".app"))
+}
+
+#[cfg(target_os = "macos")]
+fn read_version(path: &str) -> Option<String> {
+    use std::ffi::{CStr, c_char, c_void};
+    use std::ptr::null;
+    type Ref = *const c_void;
+    const UTF8: u32 = 0x08000100;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(
+            alloc: Ref,
+            path: *const u8,
+            len: isize,
+            directory: u8,
+        ) -> Ref;
+        fn CFBundleCopyInfoDictionaryForURL(url: Ref) -> Ref;
+        fn CFStringCreateWithCString(alloc: Ref, bytes: *const c_char, encoding: u32) -> Ref;
+        fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
+        fn CFGetTypeID(value: Ref) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringGetCString(value: Ref, buffer: *mut c_char, len: isize, encoding: u32) -> u8;
+        fn CFRelease(value: Ref);
+    }
+    // SAFETY: only non-null Create/Copy results are released. Dictionary
+    // values are borrowed, type checked and copied before the dictionary dies.
+    unsafe {
+        let url =
+            CFURLCreateFromFileSystemRepresentation(null(), path.as_ptr(), path.len() as isize, 1);
+        if url.is_null() {
+            return None;
+        }
+        let info = CFBundleCopyInfoDictionaryForURL(url);
+        CFRelease(url);
+        if info.is_null() {
+            return None;
+        }
+        let version = [c"CFBundleShortVersionString", c"CFBundleVersion"]
+            .into_iter()
+            .find_map(|field| {
+                let key = CFStringCreateWithCString(null(), field.as_ptr(), UTF8);
+                if key.is_null() {
+                    return None;
+                }
+                let value = CFDictionaryGetValue(info, key);
+                CFRelease(key);
+                let mut buffer = [0 as c_char; 128];
+                if value.is_null()
+                    || CFGetTypeID(value) != CFStringGetTypeID()
+                    || CFStringGetCString(value, buffer.as_mut_ptr(), buffer.len() as isize, UTF8)
+                        == 0
+                {
+                    return None;
+                }
+                let text = CStr::from_ptr(buffer.as_ptr()).to_str().ok()?.trim();
+                (!text.is_empty() && !text.chars().any(char::is_control)).then(|| text.to_owned())
+            });
+        CFRelease(info);
+        version
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn version_source(_: &AppGroup) -> Option<&str> {
+    None
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn read_version(_: &str) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ProcessItem;
+    use std::path::Path;
+
+    fn db() -> TelemetryDb {
+        TelemetryDb::open_rw(Path::new(":memory:")).unwrap()
+    }
+
+    fn process(pid: i32, born: u64) -> ProcessItem {
+        ProcessItem {
+            pid,
+            ppid: 0,
+            uid: 1,
+            started_us: born * 1_000_000,
+            name: "dev".into(),
+            path: None,
+            cwd: None,
+            cpu_pct: None,
+            mem_bytes: None,
+            mem_is_rss: true,
+            wakeups_per_sec: None,
+            disk_read_bps: Some(1.0),
+            disk_write_bps: Some(2.0),
+            source: "native".into(),
+            attribution: "exe".into(),
+            listening_ports: vec![],
+        }
+    }
+
+    fn app() -> AppGroup {
+        AppGroup {
+            key: "app:dev".into(),
+            name: "dev".into(),
+            bundle_id: None,
+            bundle_path: None,
+            category: "application".into(),
+            cpu_instant: 10.0,
+            cpu_30s: 900.0,
+            mem_bytes: 100,
+            footprint_bytes: None,
+            resident_bytes: None,
+            has_rss: true,
+            has_ps_fallback: false,
+            wakeups_per_sec: 0.0,
+            disk_read_bps: 5.0,
+            disk_write_bps: 10.0,
+            process_count: 1,
+            primary_attribution: "exe".into(),
+            can_terminate: true,
+            listening_ports: vec![],
+            processes: vec![process(1, 1)],
+        }
+    }
+
+    fn service(pid: i32, cwd: &str) -> DevService {
+        DevService {
+            pid,
+            name: "dev".into(),
+            runtime: "node".into(),
+            parent_app: None,
+            group_key: "app:dev".into(),
+            cwd: Some(cwd.into()),
+            ports: vec![],
+            cpu_pct: 5.0,
+            mem_bytes: 200,
+            wakeups_per_sec: 0.0,
+            started_us: 1_000_000,
+            path: None,
+        }
+    }
+
+    #[test]
+    fn time_weighted_full_groups_and_distinct_project_processes() -> Result<()> {
+        let mut db = db();
+        let mut tracker = ProfileTracker::default();
+        let mut group = app();
+        group.processes.push(process(2, 1));
+        let services = [
+            DevService {
+                started_us: 500_000,
+                ..service(1, "/stale")
+            },
+            service(1, r"D:\Code\osko\"),
+            service(1, "D:/code/osko"),
+            service(2, "d:/code/OSKO"),
+            service(3, ""),
+        ];
+        tracker.observe(&mut db, 120, 5.0, std::slice::from_ref(&group), &services)?;
+        tracker.observe(
+            &mut db,
+            122,
+            2.0,
+            &[group.clone(), group.clone()],
+            &services,
+        )?;
+        group.cpu_instant = 24.0;
+        group.mem_bytes = 240;
+        tracker.observe(&mut db, 127, 5.0, &[group], &services)?;
+        tracker.flush(&mut db)?;
+        tracker.flush(&mut db)?;
+        let profiles = db.query_profiles(120, 127)?;
+        assert_eq!(profiles.len(), 2);
+        let app = &profiles[0];
+        assert_eq!(
+            (app.kind.as_str(), app.observed_secs, app.starts),
+            ("app", 7, 0)
+        );
+        assert_eq!(
+            (app.cpu_avg, app.cpu_peak, app.mem_avg, app.mem_peak),
+            (20.0, 24.0, 200, 240)
+        );
+        assert_eq!(app.io_bytes, 105);
+        assert!(app.version.is_none() && app.previous_cpu_avg.is_none());
+        let project = &profiles[1];
+        assert_eq!(
+            (project.kind.as_str(), project.key.as_str()),
+            ("project", r"d:\code\osko")
+        );
+        assert_eq!(
+            (project.observed_secs, project.starts, project.io_bytes),
+            (7, 0, 42)
+        );
+        assert_eq!((project.cpu_avg, project.mem_avg), (10.0, 400));
+        Ok(())
+    }
+
+    #[test]
+    fn pid_reuse_not_helper_churn_and_no_coverage_across_restarts_or_gaps() -> Result<()> {
+        let mut db = db();
+        let mut tracker = ProfileTracker::default();
+        let mut group = app();
+        for ts in [100, 105] {
+            tracker.observe(&mut db, ts, 5.0, std::slice::from_ref(&group), &[])?;
+        }
+        group.processes.push(process(2, 109)); // helper joining an existing app
+        tracker.observe(&mut db, 110, 5.0, std::slice::from_ref(&group), &[])?;
+        group.processes = vec![process(1, 113)]; // recycled PID, only two observed seconds
+        let groups = [group];
+        for ts in [115, 115, 114] {
+            tracker.observe(&mut db, ts, 5.0, &groups, &[])?;
+        }
+        tracker.observe(&mut db, 120, 5.0, &[], &[])?;
+        for ts in [125, 130, 1000] {
+            tracker.observe(&mut db, ts, 5.0, &groups, &[])?;
+        }
+        tracker.observe(&mut db, 1005, f64::NAN, &groups, &[])?;
+        tracker.observe(&mut db, 1010, 5.0, &groups, &[])?;
+        tracker.flush(&mut db)?;
+        let mut restarted = ProfileTracker::default();
+        for ts in [1000, 1005, 1010, 2000, 2005] {
+            restarted.observe(&mut db, ts, 5.0, &groups, &[])?;
+        }
+        restarted.flush(&mut db)?;
+        let profiles = db.query_profiles(0, 2005)?;
+        assert_eq!(profiles.len(), 1);
+        let p = &profiles[0];
+        assert_eq!((p.observed_secs, p.starts, p.last_ts), (27, 1, 2005));
+        assert!(db.query_profiles(130, 1000)?.is_empty());
+        assert!(db.query_profiles(1010, 2000)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn equal_windows_and_package_downgrade_survive_hour_compaction() -> Result<()> {
+        let mut db = db();
+        let mut tracker = ProfileTracker::default();
+        let mut group = app();
+        group.bundle_path =
+            Some(r"C:\Program Files\WindowsApps\Dev.App_10.1.0.0_x64__publisher".into());
+        group.cpu_instant = 20.0;
+        for ts in [3593, 3598, 3603] {
+            tracker.observe(&mut db, ts, 5.0, std::slice::from_ref(&group), &[])?;
+        }
+        group.key = "app:updated".into();
+        group.bundle_path =
+            Some(r"C:\Program Files\WindowsApps\Dev.App_1.0.0.0_x64__publisher".into());
+        group.cpu_instant = 60.0;
+        group.mem_bytes = 500;
+        group.processes = vec![process(3, 3604)];
+        let groups = [group];
+        tracker.observe(&mut db, 3605, 2.0, &groups, &[])?;
+        tracker.flush(&mut db)?;
+        for compact in [false, true] {
+            if compact {
+                let later = MINUTE_RETENTION_SECS + 10800;
+                for ts in [later, later + 5] {
+                    tracker.observe(&mut db, ts, 5.0, &groups, &[])?;
+                }
+                tracker.flush(&mut db)?;
+                assert_eq!(
+                    db.conn.query_row(
+                        "SELECT COUNT(*) FROM profile_usage WHERE hourly=1",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )?,
+                    2
+                );
+            }
+            let current = db.query_profiles(3600, 3610)?;
+            assert_eq!(current.len(), 1);
+            let p = &current[0];
+            assert_eq!(p.key, "msix:dev.app_publisher");
+            assert_eq!((p.observed_secs, p.starts, p.version_changes), (4, 1, 1));
+            assert_eq!((p.cpu_avg, p.mem_avg, p.io_bytes), (30.0, 200, 60));
+            assert_eq!(
+                (p.previous_cpu_avg, p.previous_mem_avg),
+                (Some(20.0), Some(100))
+            );
+            assert_eq!(p.previous_version.as_deref(), Some("10.1.0.0"));
+            assert_eq!(p.version.as_deref(), Some("1.0.0.0"));
+            assert_eq!(db.query_profiles(3590, 3600)?[0].observed_secs, 7);
+            assert!(db.query_profiles(3605, 3610)?.is_empty());
+            assert!(db.query_profiles(3605, 3605)?.is_empty());
+            assert!(db.query_profiles(3610, 3600)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_batch_is_atomic_retryable_and_legacy_read_is_empty() -> Result<()> {
+        let mut db = db();
+        let mut tracker = ProfileTracker::default();
+        for ts in [5, 10] {
+            tracker.observe(&mut db, ts, 5.0, &[app()], &[])?;
+        }
+        db.conn.execute_batch(
+            "CREATE TRIGGER fail_profiles BEFORE INSERT ON profile_usage
+            BEGIN SELECT RAISE(ABORT, 'test rollback'); END;",
+        )?;
+        assert!(tracker.flush(&mut db).is_err());
+        assert!(db.query_profiles(0, 10)?.is_empty());
+        db.conn.execute_batch("DROP TRIGGER fail_profiles;")?;
+        tracker.flush(&mut db)?;
+        assert_eq!(db.query_profiles(0, 10)?[0].observed_secs, 5);
+        db.conn.execute_batch("DROP TABLE profile_usage;")?;
+        assert!(db.query_profiles(0, 10)?.is_empty());
+        Ok(())
+    }
+}

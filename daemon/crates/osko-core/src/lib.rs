@@ -4,13 +4,52 @@ pub mod ipc;
 pub mod models;
 pub mod paths;
 
+/// Use the ledger's SQLite timezone rules, including historical DST offsets.
+pub fn format_local_time(ts: i64) -> anyhow::Result<String> {
+    Ok(rusqlite::Connection::open_in_memory()?.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%S', ?1, 'unixepoch', 'localtime')",
+        [ts],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn parse_local_time(value: &str) -> anyhow::Result<i64> {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        let ts: i64 = value.parse()?;
+        anyhow::ensure!(ts <= 253_402_300_799, "timestamp out of range");
+        return Ok(ts);
+    }
+    let mut local = value.replace('T', " ");
+    if local.len() == 16 {
+        local.push_str(":00");
+    }
+    anyhow::ensure!(local.len() == 19, "expected YYYY-MM-DDTHH:MM[:SS] or Unix seconds");
+    // Reject invalid dates and nonexistent wall-clock times on spring-forward days.
+    let ts: Option<i64> = rusqlite::Connection::open_in_memory()?.query_row(
+        "SELECT CASE WHEN datetime(ts, 'unixepoch', 'localtime') = ?1 AND ts >= 0 THEN ts END
+         FROM (SELECT unixepoch(?1, 'utc') ts)",
+        [&local],
+        |r| r.get(0),
+    )?;
+    ts.ok_or_else(|| anyhow::anyhow!("invalid local time: {value}"))
+}
+
+#[test]
+fn local_time_roundtrip_and_calendar_validation() {
+    let ts = parse_local_time("2024-02-29T15:37").unwrap();
+    assert_eq!(format_local_time(ts).unwrap(), "2024-02-29T15:37:00");
+    assert_eq!(parse_local_time(&ts.to_string()).unwrap(), ts);
+    assert!(parse_local_time("2025-02-29T15:37").is_err());
+    assert!(parse_local_time("2026-11-20T25:00").is_err());
+}
+
 #[cfg(test)]
 mod tests {
     use super::db::{MinuteAppRow, MinuteSystemRow, TelemetryDb};
     use super::incidents::IncidentDetector;
     use super::models::{AppGroup, HostTelemetry};
 
-    fn sample_host(ts: i64, cpu: f64, swap: u64, pressure: i32) -> HostTelemetry {
+    pub(crate) fn sample_host(ts: i64, cpu: f64, swap: u64, pressure: i32) -> HostTelemetry {
         HostTelemetry {
             ts,
             cpu_total: cpu,
@@ -27,8 +66,16 @@ mod tests {
             mem_cached: 12 * 1_073_741_824,
             mem_physical: 64 * 1_073_741_824,
             swap_used: swap,
-            swap_total: 0,
+            swap_total: 8 * 1_073_741_824,
+            pagefile_available: Some(true),
+            commit_bytes: None,
+            commit_limit_bytes: None,
+            pages_in_per_sec: None,
             mem_pressure: pressure,
+            physical_disk_available: Some(true),
+            logical_read_bps: None,
+            logical_write_bps: None,
+            idle_secs: None,
             gpu_pct: Some(25.0),
             gpu_renderer_pct: Some(20.0),
             gpu_tiler_pct: Some(10.0),
@@ -73,7 +120,7 @@ mod tests {
         }
     }
 
-    fn sample_group(key: &str, name: &str, cpu: f64, mem: u64) -> AppGroup {
+    pub(crate) fn sample_group(key: &str, name: &str, cpu: f64, mem: u64) -> AppGroup {
         AppGroup {
             key: key.into(),
             name: name.into(),
@@ -126,11 +173,18 @@ mod tests {
                 swap_used: 0,
                 mem_pressure_max: 1,
                 gpu_pct: Some(20.0),
+                disk_secs: 60.0,
                 disk_read_bps: 100_000.0,
                 disk_write_bps: 50_000.0,
                 net_in_bps: 10_000.0,
                 net_out_bps: 5_000.0,
                 power_watts: Some(15.0),
+                energy: crate::db::EnergyTotals {
+                    active_secs: 60.0,
+                    measured_secs: 60.0,
+                    energy_wh: 15.0 / 60.0,
+                    ..Default::default()
+                },
                 battery_pct: Some(90.0),
                 cpu_temp_c: Some(58.0),
                 gpu_temp_c: Some(54.0),
@@ -244,11 +298,18 @@ mod tests {
                     swap_used: 0,
                     mem_pressure_max: 1,
                     gpu_pct: Some(10.0),
+                    disk_secs: 60.0,
                     disk_read_bps: 1_000_000.0,
                     disk_write_bps: 500_000.0,
                     net_in_bps: 100_000.0,
                     net_out_bps: 50_000.0,
                     power_watts: Some(12.0),
+                    energy: crate::db::EnergyTotals {
+                        active_secs: 60.0,
+                        measured_secs: 60.0,
+                        energy_wh: 12.0 / 60.0,
+                        ..Default::default()
+                    },
                     battery_pct: Some(80.0),
                     cpu_temp_c: Some(50.0),
                     gpu_temp_c: Some(45.0),

@@ -2,7 +2,15 @@
 
 ## Design Goals
 
-Osko addresses two core limitations of macOS Activity Monitor:
+Osko records local system history on Windows and macOS. The Rust daemon and CLI share the same storage, replay and analysis code; the Windows Tauri and macOS SwiftUI clients have separate interfaces.
+
+### Flight recorder milestones
+
+- **1.5 — Measurement.** On Windows, separate system commit, page file occupancy and pages read from disk. Physical throughput is independent from process logical I/O. Whole-machine CPU tops out at 100%; a process can use 100% per logical core. Missing readings are not proof of zero activity. Tray-hidden Windows clients stop periodic queries.
+- **1.6 — Replay.** On Windows, select a local time, open an event or save the last five minutes from the tray. An explicit bookmark keeps the available high-resolution system and top-app samples even after normal pruning. Critical incidents also retain context after recovery. A local Windows log query adds context, not proof of causality. Adjacent incidents of the same type and CPU scope are grouped for display only.
+- **1.7 — Usage and energy.** Full collector snapshots feed group and development-directory profiles, independent of the Top-N history. Starts are observed group transitions, not all process launches. Compare with the preceding equal window. Summaries distinguish measured time, legacy estimates and missing coverage. A Windows session with no input for at least five minutes counts as idle; this is not a measure of CPU activity. Only the Windows estimate applies the additional 30 W and 87% PSU efficiency. The CLI exposes historical queries on both platforms.
+
+### Original macOS goals
 
 1. **Historical Retrospection**: Stutters, thermal spikes, and memory leaks usually start before you open a monitor. Silent background collection ensures you can inspect hours to weeks of synchronized curves and per-app attribution whenever you open the app.
 2. **Low Overhead with Hardware Depth**: Heavy polling is isolated inside an unprivileged Rust LaunchAgent (`oskod`), while the desktop client stays read-only against SQLite WAL and Unix domain sockets—delivering full Apple Silicon visibility (E/P core clusters, multi-core GPU pipelines, 4-zone AppleSMC thermals and dual fans, APFS SSD, network interfaces, and system wattage).
@@ -12,11 +20,11 @@ Osko addresses two core limitations of macOS Activity Monitor:
 | Layer | Component | Responsibilities | Measured Overhead |
 |---|---|---|---|
 | Collector & Storage | `oskod` (Rust + C FFI, LaunchAgent) | Polls Mach CPU & per-core E/P clusters, VM memory & swap, IOKit GPU & power, AppleSMC thermals & fans, disk/network counters & rates, 100% process coverage, and low-frequency TCP listeners; writes 3-tier SQLite WAL and serves live snapshots over Unix socket | ~8–16 MB RSS, 0.1%–0.5% idle CPU |
-| History Database | `~/Library/Application Support/Osko/telemetry.sqlite` | Three retention tiers: `hot` (5s / 25m), `minute` (1m / 48h), `hour` (1h / 30d), plus `incidents` (14d) | ~1–10 MB on disk |
+| History Database | `~/Library/Application Support/Osko/telemetry.sqlite` | Rolling samples (25m), minutes (48h), permanent hours, daily ledger, incidents and saved scenes | Grows with recorded history |
 | Desktop Client | `Osko.app` (macOS 26 SwiftUI + AppKit `NSStatusBar`) | Read-only SQLite + Unix socket client, native Liquid Glass UI, instant English / Simplified Chinese localization, safe Quit / Force Quit process actions, and on-demand menu bar popover | Zero background GPU overhead when window & popover are closed |
 | CLI | `osko` (Rust) | Shares `osko-core`; supports `status`, `why`, `top`, `leaks`, and `dev` with `--json` and `--lang en\|zh` | On-demand execution |
 
-## Eight Workbench Modules
+## macOS Workbench Modules
 
 1. **Overview**: Floating hardware glass HUD deck, system health verdict banner, batched 2×2 Liquid Glass subsystem cockpits (CPU, Memory, Power & Battery, GPU/Storage/Net), recent incidents, top 30s consumers, 1h memory growth, and listening ports.
 2. **Timeline**: `15m / 1h / 6h / 24h / 7d` synchronized 4-track spline charts (CPU, Memory & Swap, Power & Thermal, Disk & Network) with 120Hz hover crosshair and drag-to-brush window attribution.

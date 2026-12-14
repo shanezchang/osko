@@ -1,3 +1,5 @@
+mod host;
+
 use crate::rollup::CollectorResult;
 use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
@@ -27,8 +29,9 @@ use windows_sys::Win32::System::Memory::{
     VirtualQuery,
 };
 use windows_sys::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCloseQuery,
-    PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
+    PDH_RAW_COUNTER, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterValue, PdhGetRawCounterValue, PdhOpenQueryW,
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Registry::{
@@ -108,21 +111,63 @@ fn read_reg_string(subkey: &str, value: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Native Windows 11 PDH telemetry reader (RAPL Energy Meter + CPU User/System split).
-/// Zero child processes, no elevation required.
+/// PERF_COUNTER_BULK_COUNT and PERF_COUNTER_COUNTER have a cumulative first
+/// value and a performance-clock second value. Let PDH do the rate formatting,
+/// but require two consecutive valid, monotonic observations before using it.
+struct RateCounter {
+    handle: isize,
+    previous: Option<(u64, i64)>,
+}
+
+impl RateCounter {
+    fn open(query: isize, path: &str) -> Option<Self> {
+        Some(Self {
+            handle: add_pdh_counter(query, path)?,
+            previous: None,
+        })
+    }
+
+    fn update(&mut self, current: Option<(u64, i64)>) -> Option<u64> {
+        let (last_total, last_clock) = std::mem::replace(&mut self.previous, current)?;
+        let (total, clock) = current?;
+        (total >= last_total && clock > last_clock).then_some(total)
+    }
+
+    fn sample(&mut self) -> Option<(u64, f64)> {
+        let total = self.update(read_pdh_raw(self.handle))?;
+        let rate = read_pdh_double(self.handle)?;
+        (rate >= 0.0).then_some((total, rate))
+    }
+}
+
+/// Native English PDH counters share one query. Missing providers are independent.
 struct PdhSensors {
     query: isize,
     pkg_power: Option<isize>,
     pkg_energy: Option<isize>,
     cpu_user: Option<isize>,
     cpu_sys: Option<isize>,
+    disk_read: Option<RateCounter>,
+    disk_write: Option<RateCounter>,
+    pages_in: Option<RateCounter>,
 }
 
+#[derive(Default)]
 struct PdhSample {
     cpu_power_watts: Option<f64>,
     cpu_energy_wh: Option<f64>,
     cpu_user_pct: Option<f64>,
     cpu_sys_pct: Option<f64>,
+    disk: Option<DiskSample>,
+    pages_in_per_sec: Option<f64>,
+}
+
+#[derive(Default)]
+struct DiskSample {
+    read_bytes: u64,
+    write_bytes: u64,
+    read_bps: f64,
+    write_bps: f64,
 }
 
 impl PdhSensors {
@@ -137,11 +182,17 @@ impl PdhSensors {
         let pkg_energy = add_pdh_counter(query, r"\Energy Meter(RAPL_Package0_PKG)\Energy");
         let cpu_user = add_pdh_counter(query, r"\Processor(_Total)\% User Time");
         let cpu_sys = add_pdh_counter(query, r"\Processor(_Total)\% Privileged Time");
+        let disk_read = RateCounter::open(query, r"\PhysicalDisk(_Total)\Disk Read Bytes/sec");
+        let disk_write = RateCounter::open(query, r"\PhysicalDisk(_Total)\Disk Write Bytes/sec");
+        let pages_in = RateCounter::open(query, r"\Memory\Pages Input/sec");
 
         if pkg_power.is_none()
             && pkg_energy.is_none()
             && cpu_user.is_none()
             && cpu_sys.is_none()
+            && disk_read.is_none()
+            && disk_write.is_none()
+            && pages_in.is_none()
         {
             unsafe {
                 PdhCloseQuery(query);
@@ -159,17 +210,23 @@ impl PdhSensors {
             pkg_energy,
             cpu_user,
             cpu_sys,
+            disk_read,
+            disk_write,
+            pages_in,
         })
     }
 
     fn sample(&mut self) -> PdhSample {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return PdhSample {
-                cpu_power_watts: None,
-                cpu_energy_wh: None,
-                cpu_user_pct: None,
-                cpu_sys_pct: None,
-            };
+            let rates = [
+                &mut self.disk_read,
+                &mut self.disk_write,
+                &mut self.pages_in,
+            ];
+            for counter in rates.into_iter().flatten() {
+                counter.previous = None;
+            }
+            return PdhSample::default();
         }
         let cpu_power_watts = self.pkg_power.and_then(|c| {
             let mw = read_pdh_double(c)?;
@@ -189,11 +246,28 @@ impl PdhSensors {
             .cpu_sys
             .and_then(read_pdh_double)
             .map(|v| v.clamp(0.0, 100.0));
+        // Advance both baselines even if one direction is missing. Never publish
+        // a partial disk total as though the other direction were idle.
+        let read = self.disk_read.as_mut().and_then(RateCounter::sample);
+        let write = self.disk_write.as_mut().and_then(RateCounter::sample);
+        let disk = read.zip(write).map(|(read, write)| DiskSample {
+            read_bytes: read.0,
+            write_bytes: write.0,
+            read_bps: read.1,
+            write_bps: write.1,
+        });
+        let pages_in_per_sec = self
+            .pages_in
+            .as_mut()
+            .and_then(RateCounter::sample)
+            .map(|(_, rate)| rate);
         PdhSample {
             cpu_power_watts,
             cpu_energy_wh,
             cpu_user_pct,
             cpu_sys_pct,
+            disk,
+            pages_in_per_sec,
         }
     }
 }
@@ -348,11 +422,28 @@ fn add_pdh_counter(query: isize, path: &str) -> Option<isize> {
     (status == 0).then_some(counter)
 }
 
+fn valid_pdh_status(status: u32, counter_status: u32) -> bool {
+    status == 0
+        && matches!(
+            counter_status,
+            PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+        )
+}
+
+fn read_pdh_raw(counter: isize) -> Option<(u64, i64)> {
+    let mut raw: PDH_RAW_COUNTER = unsafe { std::mem::zeroed() };
+    let status = unsafe { PdhGetRawCounterValue(counter, ptr::null_mut(), &mut raw) };
+    if !valid_pdh_status(status, raw.CStatus) || raw.SecondValue <= 0 {
+        return None;
+    }
+    Some((u64::try_from(raw.FirstValue).ok()?, raw.SecondValue))
+}
+
 fn read_pdh_double(counter: isize) -> Option<f64> {
     let mut val: PDH_FMT_COUNTERVALUE = unsafe { std::mem::zeroed() };
     let status =
         unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, ptr::null_mut(), &mut val) };
-    if status != 0 {
+    if !valid_pdh_status(status, val.CStatus) {
         return None;
     }
     let v = unsafe { val.Anonymous.doubleValue };
@@ -655,6 +746,23 @@ pub fn proc_cmdline(pid: i32) -> Option<String> {
     (!cmd.trim().is_empty()).then_some(cmd)
 }
 
+#[derive(Clone, Copy)]
+struct ProcessIo {
+    read: u64,
+    write: u64,
+}
+
+impl ProcessIo {
+    fn rates(self, previous: Self, secs: f64) -> Option<(f64, f64)> {
+        if !(secs.is_finite() && secs > 0.0) {
+            return None;
+        }
+        let read = self.read.checked_sub(previous.read)? as f64 / secs;
+        let write = self.write.checked_sub(previous.write)? as f64 / secs;
+        (read.is_finite() && write.is_finite()).then_some((read, write))
+    }
+}
+
 pub struct CollectorEngine {
     sys: System,
     disks: Disks,
@@ -665,8 +773,7 @@ pub struct CollectorEngine {
     self_pid: i32,
 
     prev_wall: Option<Instant>,
-    total_disk_read_bytes: u64,
-    total_disk_write_bytes: u64,
+    prev_process_io: HashMap<(Pid, u64), ProcessIo>,
     cpu_window: HashMap<String, VecDeque<(Instant, f64)>>,
 
     last_port_scan: Option<Instant>,
@@ -678,10 +785,9 @@ impl CollectorEngine {
         let mut sys = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_cpu(CpuRefreshKind::everything())
-                .with_memory(MemoryRefreshKind::everything()),
+                .with_memory(MemoryRefreshKind::nothing().with_ram()),
         );
         sys.refresh_cpu_all();
-        sys.refresh_memory();
         let disks = Disks::new_with_refreshed_list();
         let networks = Networks::new_with_refreshed_list();
         let pdh = PdhSensors::open();
@@ -697,8 +803,7 @@ impl CollectorEngine {
             hardware,
             self_pid: std::process::id() as i32,
             prev_wall: None,
-            total_disk_read_bytes: 0,
-            total_disk_write_bytes: 0,
+            prev_process_io: HashMap::new(),
             cpu_window: HashMap::new(),
             last_port_scan: None,
             listening_ports: HashMap::new(),
@@ -720,7 +825,8 @@ impl CollectorEngine {
 
         // 1. Refresh host CPU, memory, disks, networks, processes
         self.sys.refresh_cpu_usage();
-        self.sys.refresh_memory();
+        self.sys
+            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
         self.disks.refresh(true);
         self.networks.refresh(true);
         self.sys.refresh_processes_specifics(
@@ -736,7 +842,7 @@ impl CollectorEngine {
 
         let cpus = self.sys.cpus();
         let cores_total = cpus.len().max(1) as u32;
-        let cpu_total = self.sys.global_cpu_usage() as f64;
+        let cpu_total = (self.sys.global_cpu_usage() as f64).clamp(0.0, 100.0);
         let per_core: Vec<CoreLoad> = cpus
             .iter()
             .enumerate()
@@ -757,20 +863,21 @@ impl CollectorEngine {
         let mem_used = self.sys.used_memory();
         let mem_avail = self.sys.available_memory();
         let mem_cached = mem_physical.saturating_sub(mem_used).min(mem_avail);
-        let swap_total = self.sys.total_swap();
-        let swap_used = self.sys.used_swap();
-        let mem_ratio = if mem_physical > 0 {
-            mem_used as f64 / mem_physical as f64
-        } else {
-            0.0
-        };
-        let mem_pressure = if mem_ratio >= 0.90 {
-            4
-        } else if mem_ratio >= 0.80 {
-            2
-        } else {
-            1
-        };
+        let pdh_sample = self
+            .pdh
+            .as_mut()
+            .map(PdhSensors::sample)
+            .unwrap_or_default();
+        let vm = host::virtual_memory();
+        let pagefile = vm.pagefile.unwrap_or_default();
+        let mem_pressure = host::memory_pressure(
+            host::Usage {
+                used: mem_used,
+                total: mem_physical,
+            },
+            vm.commit,
+            pdh_sample.pages_in_per_sec,
+        );
 
         // Disk capacity across fixed local volumes
         let mut disk_total_bytes: u64 = 0;
@@ -794,12 +901,6 @@ impl CollectorEngine {
         ) = self.collect_network(dt_secs);
 
         // Hardware power & thermal sensors: PDH (RAPL + User/Sys split) + NVML + optional HWiNFO bridge
-        let pdh_sample = self.pdh.as_mut().map(|m| m.sample()).unwrap_or(PdhSample {
-            cpu_power_watts: None,
-            cpu_energy_wh: None,
-            cpu_user_pct: None,
-            cpu_sys_pct: None,
-        });
         let cpu_power_watts = pdh_sample.cpu_power_watts;
         let cpu_energy_wh = pdh_sample.cpu_energy_wh;
         let (cpu_user, cpu_system) = match (pdh_sample.cpu_user_pct, pdh_sample.cpu_sys_pct) {
@@ -857,9 +958,10 @@ impl CollectorEngine {
             self.last_port_scan = Some(sample_start);
         }
 
-        // 3. Process inventory, disk I/O aggregation, grouping & dev services
-        let mut total_disk_read_delta: u64 = 0;
-        let mut total_disk_write_delta: u64 = 0;
+        // 3. GetProcessIoCounters measures logical transfers, including cached,
+        // network and device I/O. Keep these separate from PhysicalDisk(_Total).
+        let mut process_io = HashMap::with_capacity(self.sys.processes().len());
+        let mut logical_io = None;
         let mut self_cpu_pct = 0.0;
         let mut self_mem_bytes = 0u64;
         let mut total_processes = 0u32;
@@ -869,13 +971,26 @@ impl CollectorEngine {
             let pid_i32 = pid.as_u32() as i32;
             total_processes += 1;
 
+            // sysinfo already uses 100% per logical core; do not normalize by cores_total.
             let cpu_pct = proc_info.cpu_usage() as f64;
             let mem_bytes = proc_info.memory();
             let disk = proc_info.disk_usage();
-            let d_read_bps = disk.read_bytes as f64 / dt_secs;
-            let d_write_bps = disk.written_bytes as f64 / dt_secs;
-            total_disk_read_delta = total_disk_read_delta.saturating_add(disk.read_bytes);
-            total_disk_write_delta = total_disk_write_delta.saturating_add(disk.written_bytes);
+            let io = ProcessIo {
+                read: disk.total_read_bytes,
+                write: disk.total_written_bytes,
+            };
+            // A newly observed PID has lifetime totals, not an interval's traffic.
+            let key = (*pid, proc_info.start_time());
+            let rates = self
+                .prev_process_io
+                .get(&key)
+                .and_then(|prev| io.rates(*prev, dt_secs));
+            process_io.insert(key, io);
+            if let Some((read, write)) = rates {
+                let sums = logical_io.get_or_insert((0.0, 0.0));
+                sums.0 += read;
+                sums.1 += write;
+            }
 
             if pid_i32 == self.self_pid {
                 self_cpu_pct = cpu_pct;
@@ -914,8 +1029,8 @@ impl CollectorEngine {
                 mem_bytes: Some(mem_bytes),
                 mem_is_rss: true,
                 wakeups_per_sec: None,
-                disk_read_bps: Some(d_read_bps),
-                disk_write_bps: Some(d_write_bps),
+                disk_read_bps: rates.map(|r| r.0),
+                disk_write_bps: rates.map(|r| r.1),
                 source: "native".into(),
                 attribution: "exe".into(),
                 listening_ports: ports,
@@ -923,14 +1038,9 @@ impl CollectorEngine {
             raw_items.push((item, group_key, group_name, bundle_path, category));
         }
 
-        self.total_disk_read_bytes = self
-            .total_disk_read_bytes
-            .saturating_add(total_disk_read_delta);
-        self.total_disk_write_bytes = self
-            .total_disk_write_bytes
-            .saturating_add(total_disk_write_delta);
-        let disk_read_bps = total_disk_read_delta as f64 / dt_secs;
-        let disk_write_bps = total_disk_write_delta as f64 / dt_secs;
+        self.prev_process_io = process_io;
+        let physical_disk_available = Some(pdh_sample.disk.is_some());
+        let disk = pdh_sample.disk.unwrap_or_default();
 
         let (groups, dev_services) = self.build_groups_and_dev_services(raw_items, sample_start);
 
@@ -949,18 +1059,26 @@ impl CollectorEngine {
             mem_compressed: 0,
             mem_cached,
             mem_physical,
-            swap_used,
-            swap_total,
+            swap_used: pagefile.used,
+            swap_total: pagefile.total,
+            pagefile_available: Some(vm.pagefile.is_some()),
+            commit_bytes: vm.commit.map(|u| u.used),
+            commit_limit_bytes: vm.commit.map(|u| u.total),
+            pages_in_per_sec: pdh_sample.pages_in_per_sec,
             mem_pressure,
+            idle_secs: host::idle_secs(),
             gpu_pct: gpu_sample.as_ref().and_then(|g| g.pct),
             gpu_renderer_pct: None,
             gpu_tiler_pct: None,
             gpu_mem: gpu_sample.as_ref().and_then(|g| g.mem_used),
             gpu_alloc_mem: gpu_sample.as_ref().and_then(|g| g.mem_total),
-            disk_read_bps,
-            disk_write_bps,
-            disk_read_total_bytes: self.total_disk_read_bytes,
-            disk_write_total_bytes: self.total_disk_write_bytes,
+            physical_disk_available,
+            logical_read_bps: logical_io.map(|r| r.0),
+            logical_write_bps: logical_io.map(|r| r.1),
+            disk_read_bps: disk.read_bps,
+            disk_write_bps: disk.write_bps,
+            disk_read_total_bytes: disk.read_bytes,
+            disk_write_total_bytes: disk.write_bytes,
             disk_total_bytes,
             disk_used_bytes,
             disk_avail_bytes,
@@ -1069,7 +1187,9 @@ impl CollectorEngine {
                 IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() => Some(v4.to_string()),
                 _ => None,
             });
-            let score = rx_tot.saturating_add(tx_tot) + if ipv4.is_some() { 1 << 40 } else { 0 };
+            let score = rx_tot
+                .saturating_add(tx_tot)
+                .saturating_add(if ipv4.is_some() { 1 << 40 } else { 0 });
             let iface_type = if is_vpn {
                 Some("VPN".into())
             } else if lower.contains("wi-fi") || lower.contains("wlan") || lower.contains("wireless")
@@ -1557,14 +1677,67 @@ mod tests {
     }
 
     #[test]
+    fn rates_rebaseline_after_invalid_pdh_data_or_counter_resets() {
+        assert!(valid_pdh_status(0, PDH_CSTATUS_NEW_DATA));
+        assert!(valid_pdh_status(0, PDH_CSTATUS_VALID_DATA));
+        assert!(!valid_pdh_status(1, PDH_CSTATUS_VALID_DATA));
+        assert!(!valid_pdh_status(0, u32::MAX));
+        let mut c = RateCounter {
+            handle: 0,
+            previous: None,
+        };
+        assert_eq!(c.update(Some((100, 1))), None);
+        assert_eq!(c.update(Some((150, 2))), Some(150));
+        assert_eq!(c.update(Some((150, 2))), None);
+        assert_eq!(c.update(Some((3, 3))), None);
+        assert_eq!(c.update(Some((4, 4))), Some(4));
+        assert_eq!(c.update(None), None);
+        assert_eq!(c.update(Some((1000, 6))), None);
+        assert_eq!(c.update(Some((1000, 7))), Some(1000));
+    }
+
+    #[test]
+    fn logical_io_rejects_resets_and_uses_interval_not_lifetime_bytes() {
+        let old = ProcessIo {
+            read: u64::MAX - 10,
+            write: 8,
+        };
+        let new = ProcessIo {
+            read: u64::MAX,
+            write: 20,
+        };
+        assert_eq!(new.rates(old, 2.0), Some((5.0, 6.0)));
+        assert_eq!(old.rates(new, 2.0), None);
+        assert_eq!(new.rates(old, 0.0), None);
+        assert_eq!(new.rates(old, f64::NAN), None);
+        assert_eq!(new.rates(old, f64::MIN_POSITIVE), None);
+    }
+
+    #[test]
     fn windows_collector_smoke_sample() {
         let mut engine = CollectorEngine::new();
-        let _ = engine.sample(true);
+        let first = engine.sample(true);
+        assert_eq!(first.host.logical_read_bps, None);
+        assert_eq!(first.host.physical_disk_available, Some(false));
+        assert_eq!(first.host.pages_in_per_sec, None);
         std::thread::sleep(std::time::Duration::from_millis(300));
         let res = engine.sample(true);
         assert!(res.hardware.cpu_cores_total >= 1);
         assert!(res.host.mem_physical > 0);
         assert!(res.coverage.total_processes > 0);
         assert!(!res.groups.is_empty());
+        let h = &res.host;
+        assert!(h.pagefile_available.is_some() && h.physical_disk_available.is_some());
+        assert!(h.swap_used <= h.swap_total);
+        assert_eq!(h.commit_bytes.is_some(), h.commit_limit_bytes.is_some());
+        if let Some((used, limit)) = h.commit_bytes.zip(h.commit_limit_bytes) {
+            assert!(limit > 0 && used <= limit);
+        }
+        assert!(h.pages_in_per_sec.is_none_or(|v| v.is_finite() && v >= 0.0));
+        let logical_read: f64 = res.groups.iter().map(|g| g.disk_read_bps).sum();
+        assert!((h.logical_read_bps.unwrap() - logical_read).abs() <= logical_read * 1e-10);
+        if h.physical_disk_available == Some(false) {
+            assert_eq!((h.disk_read_bps, h.disk_write_bps), (0.0, 0.0));
+        }
     }
 }
