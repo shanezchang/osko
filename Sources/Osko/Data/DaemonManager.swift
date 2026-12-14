@@ -26,10 +26,32 @@ public enum DaemonManager {
         return candidates.first { fm.isExecutableFile(atPath: $0.path) }
     }
 
+    private static var bundledCLI: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/osko")
+    }
+
+    // A data-directory override is not permission to execute code from that directory.
+    // Never use the installer's development fallback, the working directory or PATH.
+    static func diagnosticCLI() -> URL? {
+        let fm = FileManager.default
+        let installed = OskoPaths.installationDirectory.appendingPathComponent("bin/osko")
+        let candidates = Bundle.main.bundleURL.pathExtension == "app" ? [bundledCLI, installed] : [installed]
+        return candidates.first { url in
+            guard url.resolvingSymlinksInPath().path == url.path,
+                  let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular,
+                  let owner = attrs[.ownerAccountID] as? NSNumber,
+                  owner.uint32Value == geteuid() || owner.uint32Value == 0,
+                  let mode = attrs[.posixPermissions] as? NSNumber,
+                  mode.intValue & 0o022 == 0 else { return false }
+            return fm.isExecutableFile(atPath: url.path)
+        }
+    }
+
     public static func locateCliBinary() -> URL? {
         let fm = FileManager.default
         let candidates: [URL] = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/osko"),
+            bundledCLI,
             OskoPaths.binDirectory.appendingPathComponent("osko"),
             URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 .appendingPathComponent("daemon/target/release/osko")

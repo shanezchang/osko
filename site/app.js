@@ -10,6 +10,7 @@ const state = {
 
 const stageFrame = document.querySelector("[data-stage-frame]");
 const stageImg = document.querySelector("[data-stage-img]");
+const stageLink = document.querySelector("[data-stage-link]");
 const stageCaption = document.querySelector("[data-stage-caption]");
 const moduleTabs = Array.from(document.querySelectorAll("[data-module-tab]"));
 const themeButtons = Array.from(document.querySelectorAll("[data-theme-btn]"));
@@ -40,6 +41,12 @@ function bindTablistKeyboard(tabs, onSelect) {
   }
 }
 
+function syncStageImage() {
+  const src = `/assets/${state.activeTab}-${state.theme}.webp`;
+  if (stageImg) stageImg.src = src;
+  if (stageLink) stageLink.href = src;
+}
+
 function applyTheme(theme) {
   state.theme = theme === "dark" ? "dark" : "light";
   for (const btn of themeButtons) {
@@ -51,9 +58,7 @@ function applyTheme(theme) {
   for (const box of plateContainers) {
     box.setAttribute("data-plate-theme", state.theme);
   }
-  if (stageImg) {
-    stageImg.src = `/assets/${state.activeTab}-${state.theme}.webp`;
-  }
+  syncStageImage();
   for (const img of syncedImages) {
     const id = img.dataset.plateId;
     if (id) {
@@ -73,7 +78,7 @@ function selectModule(id) {
         stageFrame.setAttribute("aria-labelledby", tab.id);
       }
       if (stageImg && stageCaption) {
-        stageImg.src = `/assets/${id}-${state.theme}.webp`;
+        syncStageImage();
         stageImg.alt = tab.dataset.alt || "";
         stageImg.width = id === "menubar" ? 740 : 1760;
         stageImg.height = id === "menubar" ? 961 : 1149;

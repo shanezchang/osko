@@ -55,6 +55,16 @@ export function fmtDuration(secs: number): string {
   return `${s}s`;
 }
 
+export function localInput(ts: number) {
+  const d = new Date(ts * 1000);
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return Number.isFinite(local.getTime()) ? local.toISOString().slice(0, 19) : '';
+}
+
+export function fmtTimestamp(ts: number | null) {
+  return ts == null ? '—' : localInput(ts).replace('T', ' ') || '—';
+}
+
 export function fmtTime(unixTs: number, showDate = false): string {
   const d = new Date(unixTs * 1000);
   const hh = String(d.getHours()).padStart(2, '0');
@@ -64,6 +74,14 @@ export function fmtTime(unixTs: number, showDate = false): string {
   const mo = String(d.getMonth() + 1).padStart(2, '0');
   const da = String(d.getDate()).padStart(2, '0');
   return `${mo}-${da} ${hh}:${mm}`;
+}
+
+export function fmtPct(value?: number | null) {
+  return value == null ? '—' : `${value.toFixed(1)}%`;
+}
+
+export function fmtWh(wh: number | null | undefined) {
+  return wh == null ? '—' : wh > 0 && wh < 0.01 ? '<0.01 Wh' : `${wh.toFixed(2)} Wh`;
 }
 
 export function fmtWatts(w?: number | null): string {

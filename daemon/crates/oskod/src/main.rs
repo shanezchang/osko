@@ -22,7 +22,7 @@ use platform::CollectorEngine;
 use rollup::{MinuteAccumulator, select_top_groups_for_persistence};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -33,6 +33,10 @@ const MAX_IPC_REQ_BYTES: usize = 16 * 1024;
 const MAX_IPC_CLIENTS: usize = 8;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
+
+// Publish one immutable Live reply per tick. Readers only hold the lock long
+// enough to clone its Arc, never while serializing or waiting for a client.
+type SharedLive = Arc<RwLock<Option<Arc<IpcResponse>>>>;
 
 #[cfg(unix)]
 extern "C" fn handle_signal(_sig: libc::c_int) {
@@ -210,7 +214,7 @@ fn main() -> Result<()> {
         .context("failed to set socket nonblocking")?;
 
     let daemon_epoch = Instant::now();
-    let shared_live: Arc<RwLock<Option<LiveSnapshot>>> = Arc::new(RwLock::new(None));
+    let shared_live: SharedLive = Arc::new(RwLock::new(None));
     let last_client_ms = Arc::new(AtomicU64::new(0));
 
     let ipc_live = Arc::clone(&shared_live);
@@ -246,9 +250,10 @@ fn main() -> Result<()> {
     let mut last_prune = Instant::now();
     let mut last_rolled_hour: i64 = initial_hour;
     let mut cached_stats: DbStats = db.query_stats();
-    let mut recent_incidents = db
-        .query_recent_incidents(started_ts - 86_400, 30)
-        .unwrap_or_default();
+    let mut updated_incidents = Some(
+        db.query_recent_incidents(started_ts - 86_400, 30)
+            .unwrap_or_default(),
+    );
     let mut recent = db.recent_coverage(started_ts).ok();
     let mut last_sample_instant = Instant::now();
 
@@ -268,12 +273,9 @@ fn main() -> Result<()> {
         total_samples += 1;
 
         let due_apps = last_hot_write.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
-        let top_persist = if due_apps {
-            select_top_groups_for_persistence(&res.groups)
-        } else {
-            Vec::new()
-        };
-        match db.write_hot_with_interval(&res.host, &top_persist, dt_secs) {
+        let top_groups = select_top_groups_for_persistence(&res.groups);
+        let hot_groups = if due_apps { top_groups.as_slice() } else { &[] };
+        match db.write_hot_with_interval(&res.host, hot_groups, dt_secs) {
             Ok(()) => {
                 last_persisted_ts = Some(res.host.ts);
                 if due_apps {
@@ -290,7 +292,7 @@ fn main() -> Result<()> {
             eprintln!("[oskod] profile write error: {err:#}");
         }
 
-        if let Some((sys_row, app_rows)) = minute_acc.push(&res.host, &res.groups, dt_secs) {
+        if let Some((sys_row, app_rows)) = minute_acc.push(&res.host, &top_groups, dt_secs) {
             if let Err(err) = db.write_minute(&sys_row, &app_rows) {
                 write_failures += 1;
                 eprintln!("[oskod] write_minute error: {err:#}");
@@ -323,9 +325,10 @@ fn main() -> Result<()> {
                     eprintln!("[oskod] incident write error: {err:#}");
                 }
             }
-            recent_incidents = db
-                .query_recent_incidents(res.host.ts - 86_400, 30)
-                .unwrap_or_default();
+            updated_incidents = Some(
+                db.query_recent_incidents(res.host.ts - 86_400, 30)
+                    .unwrap_or_default(),
+            );
             cached_stats = db.query_stats();
             last_stats_refresh = tick_start;
         }
@@ -363,18 +366,29 @@ fn main() -> Result<()> {
             incident_count: cached_stats.incident_count,
         };
 
-        let snapshot = LiveSnapshot {
+        let mut snapshot = Box::new(LiveSnapshot {
             hardware: res.hardware,
             host: res.host,
             coverage: res.coverage,
             daemon: health,
             groups: res.groups,
             dev_services: res.dev_services,
-            recent_incidents: recent_incidents.clone(),
-        };
+            recent_incidents: Vec::new(),
+        });
 
         if let Ok(mut guard) = shared_live.write() {
-            *guard = Some(snapshot);
+            // Move unchanged incidents on idle ticks. Only a reader still
+            // streaming the previous snapshot needs its own copy.
+            if let Some(fresh) = updated_incidents.take() {
+                snapshot.recent_incidents = fresh;
+            } else if let Some(IpcResponse::Live { data }) = guard.as_mut().and_then(Arc::get_mut) {
+                snapshot.recent_incidents = std::mem::take(&mut data.recent_incidents);
+            } else if let Some(IpcResponse::Live { data }) = guard.as_deref() {
+                snapshot.recent_incidents = data.recent_incidents.clone();
+            }
+            let previous = guard.replace(Arc::new(IpcResponse::Live { data: snapshot }));
+            drop(guard);
+            drop(previous);
         }
 
         let deadline = tick_start + Duration::from_secs(target_interval_secs);
@@ -429,7 +443,7 @@ impl Drop for ActiveClientGuard {
 
 fn run_ipc_server(
     listener: LocalListener,
-    shared_live: Arc<RwLock<Option<LiveSnapshot>>>,
+    shared_live: SharedLive,
     last_client_ms: Arc<AtomicU64>,
     daemon_epoch: Instant,
 ) {
@@ -488,7 +502,7 @@ fn read_bounded_line(stream: LocalStream, max_bytes: usize) -> std::io::Result<O
 
 fn handle_client(
     stream: LocalStream,
-    shared_live: &Arc<RwLock<Option<LiveSnapshot>>>,
+    shared_live: &SharedLive,
     last_client_ms: &Arc<AtomicU64>,
     daemon_epoch: Instant,
 ) {
@@ -499,7 +513,7 @@ fn handle_client(
     let Ok(reader_stream) = stream.try_clone() else {
         return;
     };
-    let mut writer = stream;
+    let writer = stream;
 
     let response = match read_bounded_line(reader_stream, MAX_IPC_REQ_BYTES) {
         Ok(None) => return,
@@ -519,35 +533,9 @@ fn handle_client(
                     version: VERSION.to_string(),
                 }
             }
-            Ok(IpcRequest::Health) => {
-                last_client_ms.store(
-                    (daemon_epoch.elapsed().as_millis() as u64).max(1),
-                    Ordering::Relaxed,
-                );
-                match shared_live
-                    .read()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.daemon.clone()))
-                {
-                    Some(data) => IpcResponse::Health { data },
-                    None => IpcResponse::Error {
-                        message: "daemon warming up".into(),
-                    },
-                }
-            }
-            Ok(IpcRequest::Live) => {
-                last_client_ms.store(
-                    (daemon_epoch.elapsed().as_millis() as u64).max(1),
-                    Ordering::Relaxed,
-                );
-                match shared_live.read().ok().and_then(|g| g.clone()) {
-                    Some(snap) => IpcResponse::Live {
-                        data: Box::new(snap),
-                    },
-                    None => IpcResponse::Error {
-                        message: "daemon warming up".into(),
-                    },
-                }
+            Ok(request @ (IpcRequest::Health | IpcRequest::Probe | IpcRequest::Live)) => {
+                let reply = snapshot_reply(request, shared_live, last_client_ms, daemon_epoch);
+                return write_reply(writer, &reply);
             }
             Ok(IpcRequest::Cmdlines { pids }) => {
                 let mut map = HashMap::new();
@@ -564,9 +552,57 @@ fn handle_client(
         },
     };
 
-    if let Ok(mut payload) = serde_json::to_string(&response) {
-        payload.push('\n');
-        let _ = writer.write_all(payload.as_bytes());
+    write_reply(writer, &response);
+}
+
+fn snapshot_reply(
+    request: IpcRequest,
+    shared_live: &SharedLive,
+    last_client_ms: &AtomicU64,
+    daemon_epoch: Instant,
+) -> Arc<IpcResponse> {
+    if !matches!(request, IpcRequest::Probe) {
+        last_client_ms.store(
+            (daemon_epoch.elapsed().as_millis() as u64).max(1),
+            Ordering::Relaxed,
+        );
+    }
+    if let Some(reply) = shared_live.read().ok().and_then(|g| g.clone())
+        && let IpcResponse::Live { data } = reply.as_ref()
+    {
+        if matches!(request, IpcRequest::Live) {
+            return reply;
+        }
+        return Arc::new(IpcResponse::Health {
+            data: data.daemon.clone(),
+        });
+    }
+    Arc::new(IpcResponse::Error {
+        message: "daemon warming up".into(),
+    })
+}
+
+fn write_reply(stream: impl Write, response: &IpcResponse) {
+    let mut writer = BufWriter::new(stream);
+    if serde_json::to_writer(&mut writer, response).is_ok() {
+        let _ = writer.write_all(b"\n");
         let _ = writer.flush();
+    }
+}
+
+#[test]
+fn probe_does_not_activate_sampling_even_during_warmup() {
+    let shared = SharedLive::default();
+    let epoch = Instant::now();
+    for request in [IpcRequest::Probe, IpcRequest::Health, IpcRequest::Live] {
+        let active = !matches!(request, IpcRequest::Probe);
+        let seen = AtomicU64::new(0);
+        let reply = snapshot_reply(request, &shared, &seen, epoch);
+        assert_eq!(seen.load(Ordering::Relaxed) != 0, active);
+        let mut wire = Vec::new();
+        write_reply(&mut wire, &reply);
+        assert_eq!(wire.last(), Some(&b'\n'));
+        assert!(matches!(serde_json::from_slice::<IpcResponse>(&wire),
+            Ok(IpcResponse::Error { message }) if message == "daemon warming up"));
     }
 }

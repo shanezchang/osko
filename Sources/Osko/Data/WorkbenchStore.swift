@@ -46,7 +46,7 @@ public final class WorkbenchStore {
     public var timelineRange: TimeRangePreset = .h1
     public var timelinePoints: [TimelinePointDTO] = []
     public var timelineIncidents: [IncidentDTO] = []
-    public var brushedRange: ClosedRange<Int64>?
+    public var brushedRange: Range<Int64>?
     public var rangeTopApps: [RangeAppSummaryDTO] = []
     public var rangeSort: RangeSortKey = .cpuAvg
 
@@ -312,7 +312,7 @@ public final class WorkbenchStore {
         refreshRangeAttribution()
     }
 
-    public func setBrushedRange(_ range: ClosedRange<Int64>?) {
+    public func setBrushedRange(_ range: Range<Int64>?) {
         brushedRange = range
         refreshRangeAttribution()
     }
@@ -378,7 +378,7 @@ public final class WorkbenchStore {
         let pad: Int64 = max(20, (safeEnd - incident.startTs) / 4)
         let lo = incident.startTs - pad
         let hi = max(lo + 5, min(nowTs, safeEnd + pad))
-        brushedRange = lo...hi
+        brushedRange = lo..<hi
         selectedSection = .timeline
         scheduleHistoricalRefresh(force: true)
     }

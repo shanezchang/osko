@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use osko_core::db::{
     TelemetryDb,
     profiles::Profile,
-    recorder::{Episode, save_bookmark},
+    recorder::{Episode, ReplayBrief, save_bookmark},
 };
 use osko_core::paths;
 use serde_json::json;
@@ -37,8 +37,90 @@ pub(super) fn mark(note: &str, json_mode: bool, lang: Lang) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn replay(ts: i64, json_mode: bool, lang: Lang) -> Result<()> {
+fn format_brief(b: &ReplayBrief, json_mode: bool, lang: Lang) -> Result<String> {
+    if json_mode {
+        return Ok(serde_json::to_string_pretty(b)?);
+    }
+    let at = format!(
+        "{} {} (Unix {})",
+        lang.t("Local", "本地"),
+        fmt_time(b.ts),
+        b.ts
+    );
+    let Some(sample) = b.sample_ts else {
+        return Ok(format!(
+            "{at} · {}",
+            lang.t("No recording covers this time.", "该时刻没有采样覆盖。")
+        ));
+    };
+    let source = if b.saved {
+        lang.t("saved capture", "已保存现场")
+    } else {
+        lang.t("history", "历史记录")
+    };
+    let label = if b.resolution_secs >= 60 {
+        lang.t("Bucket start", "聚合桶起点")
+    } else {
+        lang.t("Sample", "样本")
+    };
+    let mut lines = vec![
+        format!(
+            "{at} · {source} · {} {}s · {label} {} (Unix {sample})",
+            lang.t("resolution", "分辨率"),
+            b.resolution_secs,
+            fmt_time(sample)
+        ),
+        format!(
+            "{} {} · {} {} · GPU {} · {} {}",
+            lang.t("Host CPU", "整机 CPU"),
+            fmt_pct(b.host_cpu_pct),
+            lang.t("Memory", "内存"),
+            b.memory_bytes.map(fmt_bytes).as_deref().unwrap_or("—"),
+            fmt_pct(b.gpu_pct),
+            lang.t("Power", "功率"),
+            b.power_watts
+                .map_or_else(|| "—".into(), |w| format!("{w:.1} W"))
+        ),
+        format!(
+            "{}: {} / {} / {}",
+            lang.t(
+                "Host CPU before / after / prior 7d baseline",
+                "整机 CPU 前 / 后 / 此前 7 天基线"
+            ),
+            fmt_pct(b.before_cpu),
+            fmt_pct(b.after_cpu),
+            fmt_pct(b.baseline_cpu)
+        ),
+    ];
+    if let (Some(from), Some(to)) = (b.apps_from_ts, b.apps_to_ts) {
+        lines.push(format!(
+            "{} · Unix [{from}, {to}] · {}",
+            lang.app_cpu(),
+            lang.t("observed apps, not proven causes", "同期应用，不代表因果")
+        ));
+    }
+    if b.apps.is_empty() {
+        lines.push(lang.t("No apps to show.", "没有可列出的应用。").into());
+    }
+    for app in &b.apps {
+        lines.push(format!(
+            "  {} · {} {:.1}% · {} {}",
+            app.name,
+            lang.t("Avg CPU", "平均 CPU"),
+            app.cpu_avg,
+            lang.t("Peak memory", "峰值内存"),
+            fmt_bytes(app.mem_peak)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+pub(super) fn replay(ts: i64, brief: bool, json_mode: bool, lang: Lang) -> Result<()> {
     let data = TelemetryDb::open_ro(&paths::db_path())?.replay_at(ts)?;
+    if brief {
+        println!("{}", format_brief(&data.brief, json_mode, lang)?);
+        return Ok(());
+    }
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&data)?);
         return Ok(());
@@ -247,5 +329,52 @@ pub(super) fn print_profiles(rows: &[Profile], lang: Lang) {
                 p.previous_version.as_deref().unwrap_or("—")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osko_core::db::recorder::{Replay, ReplayBriefApp};
+
+    #[test]
+    fn brief_json_matches_nested_object_and_text_labels_scope_and_missing_data() -> Result<()> {
+        let brief = ReplayBrief {
+            ts: 125,
+            sample_ts: Some(120),
+            resolution_secs: 60,
+            host_cpu_pct: Some(0.0),
+            memory_bytes: Some(0),
+            power_watts: Some(0.0),
+            apps_from_ts: Some(120),
+            apps_to_ts: Some(179),
+            apps: vec![ReplayBriefApp {
+                name: "Editor".into(),
+                cpu_avg: 125.5,
+                mem_peak: 1024,
+            }],
+            ..Default::default()
+        };
+        let replay = Replay {
+            ts: brief.ts,
+            brief,
+            ..Default::default()
+        };
+        let full = serde_json::to_value(&replay)?;
+        for lang in [Lang::En, Lang::Zh] {
+            let raw = format_brief(&replay.brief, true, lang)?;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&raw)?,
+                full["brief"]
+            );
+            let text = format_brief(&replay.brief, false, lang)?;
+            assert!(text.contains(lang.t("Host CPU 0.0%", "整机 CPU 0.0%")));
+            assert!(text.contains("GPU —") && text.contains("0.0 W"));
+            assert!(text.contains("Unix [120, 179]") && text.contains(lang.app_cpu()));
+            assert!(text.contains("Editor") && text.contains("125.5%"));
+        }
+        let empty = format_brief(&ReplayBrief::default(), false, Lang::Zh)?;
+        assert!(empty.contains("没有采样覆盖") && !empty.contains("0.0%"));
+        Ok(())
     }
 }

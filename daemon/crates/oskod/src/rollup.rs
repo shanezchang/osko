@@ -12,46 +12,48 @@ pub struct CollectorResult {
     pub self_mem_bytes: u64,
 }
 
-/// Selects the union of top CPU, top Memory, top Wakeups, and top Disk apps
-/// so hot/minute storage captures memory leakers and wakeup offenders even when idle on CPU.
+/// One union per sample for both history tiers. Both collectors already return
+/// groups in descending 30-second CPU order. Keep that order for ties, too.
 pub fn select_top_groups_for_persistence(groups: &[AppGroup]) -> Vec<&AppGroup> {
-    let mut chosen: HashSet<&str> = HashSet::new();
-    let mut out: Vec<&AppGroup> = Vec::new();
-
-    let mut by_cpu: Vec<&AppGroup> = groups.iter().collect();
-    by_cpu.sort_by(|a, b| b.cpu_30s.total_cmp(&a.cpu_30s));
-    for g in by_cpu.into_iter().take(15) {
+    let capacity = groups.len().min(15 + 15 + 6 + 6);
+    let mut chosen = HashSet::with_capacity(capacity);
+    let mut out = Vec::with_capacity(capacity);
+    let mut add = |i: usize| {
+        let g = &groups[i];
         if chosen.insert(g.key.as_str()) {
             out.push(g);
         }
-    }
+    };
+    (0..groups.len().min(15)).for_each(&mut add);
 
-    let mut by_mem: Vec<&AppGroup> = groups.iter().collect();
-    by_mem.sort_by_key(|a| std::cmp::Reverse(a.mem_bytes));
-    for g in by_mem.into_iter().take(15) {
-        if chosen.insert(g.key.as_str()) {
-            out.push(g);
+    // Partition only the eligible candidates, then order the small prefix.
+    let mut ranked = Vec::with_capacity(groups.len());
+    let mut top = |limit,
+                   eligible: fn(&AppGroup) -> bool,
+                   cmp: fn(&AppGroup, &AppGroup) -> std::cmp::Ordering| {
+        ranked.clear();
+        ranked.extend((0..groups.len()).filter(|&i| eligible(&groups[i])));
+        let order = |&a: &usize, &b: &usize| cmp(&groups[a], &groups[b]).then(a.cmp(&b));
+        if ranked.len() > limit {
+            ranked.select_nth_unstable_by(limit, order);
+            ranked.truncate(limit);
         }
-    }
-
-    let mut by_wk: Vec<&AppGroup> = groups.iter().collect();
-    by_wk.sort_by(|a, b| b.wakeups_per_sec.total_cmp(&a.wakeups_per_sec));
-    for g in by_wk.into_iter().take(6) {
-        if g.wakeups_per_sec >= 10.0 && chosen.insert(g.key.as_str()) {
-            out.push(g);
-        }
-    }
-
-    let mut by_disk: Vec<&AppGroup> = groups.iter().collect();
-    by_disk.sort_by(|a, b| {
-        (b.disk_read_bps + b.disk_write_bps).total_cmp(&(a.disk_read_bps + a.disk_write_bps))
-    });
-    for g in by_disk.into_iter().take(6) {
-        if (g.disk_read_bps + g.disk_write_bps) >= 64.0 * 1024.0 && chosen.insert(g.key.as_str()) {
-            out.push(g);
-        }
-    }
-
+        ranked.sort_unstable_by(order);
+        ranked.iter().copied().for_each(&mut add);
+    };
+    top(15, |_| true, |a, b| b.mem_bytes.cmp(&a.mem_bytes));
+    top(
+        6,
+        |g| g.wakeups_per_sec >= 10.0,
+        |a, b| b.wakeups_per_sec.total_cmp(&a.wakeups_per_sec),
+    );
+    top(
+        6,
+        |g| g.disk_read_bps + g.disk_write_bps >= 64.0 * 1024.0,
+        |a, b| {
+            (b.disk_read_bps + b.disk_write_bps).total_cmp(&(a.disk_read_bps + a.disk_write_bps))
+        },
+    );
     out
 }
 
@@ -92,6 +94,7 @@ pub struct MinuteAccumulator {
     apps: HashMap<String, MinAppAcc>,
 }
 
+#[derive(Default)]
 struct MinAppAcc {
     name: String,
     bundle_id: Option<String>,
@@ -169,7 +172,7 @@ impl MinuteAccumulator {
     pub fn push(
         &mut self,
         host: &HostTelemetry,
-        groups: &[AppGroup],
+        top_groups: &[&AppGroup],
         dt_secs: f64,
     ) -> Option<(MinuteSystemRow, Vec<MinuteAppRow>)> {
         if self.last_ts.is_some_and(|ts| host.ts <= ts) {
@@ -227,22 +230,18 @@ impl MinuteAccumulator {
         self.thermal_max = self.thermal_max.max(host.thermal_level);
         self.load_sum += host.load_1m;
 
-        for g in select_top_groups_for_persistence(groups) {
-            let entry = self.apps.entry(g.key.clone()).or_insert_with(|| MinAppAcc {
-                name: g.name.clone(),
-                bundle_id: g.bundle_id.clone(),
-                bundle_path: g.bundle_path.clone(),
-                category: g.category.clone(),
-                count: 0,
-                cpu_sum: 0.0,
-                cpu_peak: 0.0,
-                mem_sum: 0,
-                mem_peak: 0,
-                mem_end: 0,
-                wakeups_sum: 0.0,
-                disk_bytes: 0,
-                proc_count: 0,
-            });
+        for g in top_groups {
+            let entry = if let Some(entry) = self.apps.get_mut(&g.key) {
+                entry
+            } else {
+                self.apps.entry(g.key.clone()).or_insert_with(|| MinAppAcc {
+                    name: g.name.clone(),
+                    bundle_id: g.bundle_id.clone(),
+                    bundle_path: g.bundle_path.clone(),
+                    category: g.category.clone(),
+                    ..Default::default()
+                })
+            };
             entry.count += 1;
             entry.cpu_sum += g.cpu_instant;
             if g.cpu_instant > entry.cpu_peak {
@@ -361,6 +360,31 @@ mod tests {
 
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+
+    #[test]
+    fn top_union_preserves_rank_limits_ties_thresholds_and_deduplication() {
+        let groups: Vec<AppGroup> = (0..64)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "key": i.to_string(), "name": "test", "category": "application",
+                    "cpu_30s": 64 - i, "cpu_instant": 1,
+                    "mem_bytes": if i == 0 || (15..32).contains(&i) { 100 } else { 0 },
+                    "wakeups_per_sec": if (32..40).contains(&i) { 10.0 } else { 9.9 },
+                    "disk_read_bps": if (55..58).contains(&i) { 65535 } else { 65534 },
+                    "disk_write_bps": 1, "has_rss": true, "has_ps_fallback": false,
+                    "process_count": 1, "primary_attribution": "exe", "can_terminate": true,
+                    "listening_ports": [], "processes": []
+                }))
+                .unwrap()
+            })
+            .collect();
+        let selected = select_top_groups_for_persistence(&groups);
+        let expected = (0..29).chain(32..38).chain(55..58).map(|i| i.to_string());
+        assert!(selected.iter().map(|g| g.key.as_str()).eq(expected));
+        let mut acc = MinuteAccumulator::new();
+        acc.push(&host(), &selected, 0.0);
+        assert_eq!(acc.flush().unwrap().1.len(), selected.len());
     }
 
     #[test]

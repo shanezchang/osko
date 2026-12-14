@@ -292,28 +292,36 @@ impl Batch {
 
     // A version ID is monotone, so MAX(id) is the last *observed* version,
     // including downgrades. Unknown versions neither erase history nor imply a change.
-    fn versions(&self, tx: &Transaction<'_>, entity: i64) -> Result<(Option<i64>, u64)> {
+    fn versions(&self, tx: &Transaction<'_>, entity: &mut Entity) -> Result<(Option<i64>, u64)> {
         if self.versions.is_empty() {
             return Ok((None, 0));
         }
-        let mut known: Option<(i64, String)> = tx.prepare_cached(
-            "SELECT id, version FROM profile_versions WHERE entity = ?1 ORDER BY id DESC LIMIT 1"
-        )?.query_row([entity], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if entity.version.is_none() {
+            entity.version = tx.prepare_cached(
+                "SELECT id, version FROM profile_versions WHERE entity = ?1 ORDER BY id DESC LIMIT 1"
+            )?.query_row([entity.id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?.into()))).optional()?;
+        }
         let mut changes = 0;
         for version in &self.versions {
-            if known.as_ref().is_some_and(|(_, s)| s == version.as_ref()) {
+            if entity.version.as_ref().is_some_and(|(_, s)| s == version) {
                 continue;
             }
-            changes += u64::from(known.is_some());
+            changes += u64::from(entity.version.is_some());
             let id = tx
                 .prepare_cached(
                     "INSERT INTO profile_versions(entity, version) VALUES (?1, ?2) RETURNING id",
                 )?
-                .query_row(params![entity, version.as_ref()], |r| r.get(0))?;
-            known = Some((id, version.to_string()));
+                .query_row(params![entity.id, version.as_ref()], |r| r.get(0))?;
+            entity.version = Some((id, version.clone()));
         }
-        Ok((known.map(|v| v.0), changes))
+        Ok((entity.version.as_ref().map(|v| v.0), changes))
     }
+}
+
+struct Entity {
+    id: i64,
+    name: String,
+    version: Option<(i64, Arc<str>)>,
 }
 
 /// Only the current collector session can establish continuity. No PID or
@@ -323,6 +331,8 @@ pub struct ProfileTracker {
     last_ts: Option<i64>,
     previous: HashMap<Identity, Vec<Process>>,
     pending: BTreeMap<i64, HashMap<Identity, Batch>>,
+    entities: HashMap<Identity, Entity>,
+    compacted_until: Option<i64>,
     versions: VersionCache,
 }
 
@@ -368,8 +378,9 @@ impl ProfileTracker {
             && dt_secs <= 15.0
             && (dt_secs - wall as f64).abs() <= 2.0;
         let mut next = HashMap::with_capacity(groups.len() + services.len());
-        self.versions.poll(ts);
-        for (key, sample) in snapshot(groups, services) {
+        let samples = snapshot(groups, services);
+        self.versions.poll(ts, &samples);
+        for (key, sample) in samples {
             let previous = self.previous.get(&key);
             let continuous = previous.is_some_and(|ids| {
                 ids.is_empty()
@@ -439,8 +450,14 @@ impl ProfileTracker {
             return Ok(());
         }
         let tx = db.conn.transaction()?;
+        // On any error drop the cache, including IDs issued by a rolled-back
+        // transaction. The pending batches remain available for an exact retry.
+        let mut entities = std::mem::take(&mut self.entities);
         {
-            let mut entity = tx.prepare_cached(
+            let mut lookup = tx.prepare_cached(
+                "SELECT id FROM profile_entities WHERE kind = ?1 AND key = ?2 AND name = ?3",
+            )?;
+            let mut upsert = tx.prepare_cached(
                 "INSERT INTO profile_entities(kind, key, name) VALUES (?1, ?2, ?3)
                  ON CONFLICT(kind, key) DO UPDATE SET name = excluded.name RETURNING id",
             )?;
@@ -449,11 +466,33 @@ impl ProfileTracker {
                    cpu_seconds, cpu_peak, mem_seconds, mem_peak, io_bytes, version_id, changes)
                  VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
+            let mut usage = Vec::new();
             for (_, rows) in self.pending.range(..before) {
-                for ((kind, key), b) in rows {
-                    let id =
-                        entity.query_row(params![kind, key, b.name], |r| r.get::<_, i64>(0))?;
-                    let (version, changes) = b.versions(&tx, id)?;
+                for (key, b) in rows {
+                    let entity = if let Some(e) = entities.get_mut(key).filter(|e| e.name == b.name)
+                    {
+                        e
+                    } else {
+                        let args = params![key.0, key.1, b.name];
+                        let id = match lookup.query_row(args, |r| r.get(0)).optional()? {
+                            Some(id) => id,
+                            None => upsert.query_row(args, |r| r.get(0))?,
+                        };
+                        entities
+                            .entry(key.clone())
+                            .insert_entry(Entity {
+                                id,
+                                name: b.name.clone(),
+                                version: None,
+                            })
+                            .into_mut()
+                    };
+                    let (version, changes) = b.versions(&tx, entity)?;
+                    usage.push((entity.id, b, version, changes));
+                }
+                // Append in WITHOUT ROWID primary-key order, not HashMap order.
+                usage.sort_unstable_by_key(|(id, b, ..)| (b.last_ts, *id));
+                for (id, b, version, changes) in usage.drain(..) {
                     insert.execute(params![
                         b.last_ts,
                         id,
@@ -479,21 +518,26 @@ impl ProfileTracker {
             .saturating_sub(MINUTE_RETENTION_SECS)
             .div_euclid(3600)
             * 3600;
-        tx.execute(
-            "INSERT INTO profile_usage(hourly, last_ts, entity, first_ts, seconds, starts,
-                cpu_seconds, cpu_peak, mem_seconds, mem_peak, io_bytes, version_id, changes)
-             SELECT 1, MAX(last_ts), entity, MIN(first_ts), SUM(seconds), SUM(starts),
-                SUM(cpu_seconds), MAX(cpu_peak), SUM(mem_seconds), MAX(mem_peak),
-                SUM(io_bytes), MAX(version_id), SUM(changes)
-             FROM profile_usage WHERE hourly=0 AND last_ts <= ?1
-             GROUP BY (last_ts-1)/3600, entity",
-            [cutoff],
-        )?;
-        tx.execute(
-            "DELETE FROM profile_usage WHERE hourly=0 AND last_ts <= ?1",
-            [cutoff],
-        )?;
+        if self.compacted_until != Some(cutoff) {
+            tx.execute(
+                "INSERT INTO profile_usage(hourly, last_ts, entity, first_ts, seconds, starts,
+                    cpu_seconds, cpu_peak, mem_seconds, mem_peak, io_bytes, version_id, changes)
+                 SELECT 1, MAX(last_ts), entity, MIN(first_ts), SUM(seconds), SUM(starts),
+                    SUM(cpu_seconds), MAX(cpu_peak), SUM(mem_seconds), MAX(mem_peak),
+                    SUM(io_bytes), MAX(version_id), SUM(changes)
+                 FROM profile_usage WHERE hourly=0 AND last_ts <= ?1
+                 GROUP BY (last_ts-1)/3600, entity",
+                [cutoff],
+            )?;
+            tx.execute(
+                "DELETE FROM profile_usage WHERE hourly=0 AND last_ts <= ?1",
+                [cutoff],
+            )?;
+        }
         tx.commit()?;
+        self.compacted_until = Some(cutoff);
+        entities.retain(|key, _| self.previous.contains_key(key));
+        self.entities = entities;
         self.pending.retain(|minute, _| *minute >= before);
         Ok(())
     }
@@ -532,7 +576,7 @@ impl VersionWorker {
 }
 
 impl VersionCache {
-    fn poll(&mut self, ts: i64) {
+    fn poll(&mut self, ts: i64, samples: &HashMap<Identity, Sample<'_>>) {
         if let Some(worker) = &self.worker {
             for (path, requested, version) in worker.results.try_iter() {
                 if let Some((time, value)) = self.entries.get_mut(&path)
@@ -542,8 +586,18 @@ impl VersionCache {
                 }
             }
         }
-        self.entries
-            .retain(|_, (time, _)| ts.saturating_sub(*time) < 1800);
+        // Bound churn from short-lived executables without evicting a large
+        // live set (a hard admission cap would starve version discovery).
+        let live = (self.entries.len() > 1024).then(|| {
+            samples
+                .values()
+                .filter_map(|s| s.executable)
+                .collect::<std::collections::HashSet<_>>()
+        });
+        self.entries.retain(|path, (time, _)| {
+            ts.saturating_sub(*time) < 1800
+                && live.as_ref().is_none_or(|set| set.contains(path.as_ref()))
+        });
     }
 
     fn get(&mut self, path: &str, ts: i64, restarted: bool) -> Option<Arc<str>> {
@@ -952,6 +1006,57 @@ mod tests {
             assert!(db.query_profiles(3610, 3600)?.is_empty());
         }
         Ok(())
+    }
+
+    #[test]
+    fn steady_minutes_only_write_usage_and_keep_all_groups() -> Result<()> {
+        let mut db = db();
+        let mut tracker = ProfileTracker::default();
+        let mut groups: Vec<_> = (0..128)
+            .map(|i| AppGroup {
+                key: format!("app:{i}"),
+                ..app()
+            })
+            .collect();
+        tracker.observe(&mut db, 60, 0.0, &groups, &[])?;
+        // First batch creates each entity; steady state inserts usage
+        // only. A subsequent rename changes just that entity.
+        for (start, writes) in [(60, 256), (120, 128), (180, 129)] {
+            if start == 180 {
+                groups[0].name = "renamed".into();
+            }
+            let before = db.conn.total_changes();
+            for ts in (start + 5..=start + 60).step_by(5) {
+                tracker.observe(&mut db, ts, 5.0, &groups, &[])?;
+            }
+            assert_eq!(db.conn.total_changes() - before, writes);
+        }
+        let profiles = db.query_profiles(60, 240)?;
+        assert_eq!(profiles.len(), groups.len());
+        assert!(profiles.iter().all(|p| p.observed_secs == 180));
+        assert_eq!(profiles[0].name, "renamed");
+        tracker.observe(&mut db, 245, 5.0, &groups[..1], &[])?;
+        tracker.flush(&mut db)?;
+        assert_eq!(tracker.entities.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn version_cache_pressure_evicts_inactive_paths_only() {
+        let mut cache = VersionCache::default();
+        for i in 0..1100 {
+            cache.entries.insert(format!("p{i}").into(), (1, None));
+        }
+        let samples = HashMap::from([(
+            ("app", "foo".into()),
+            Sample {
+                executable: Some("p1"),
+                ..Default::default()
+            },
+        )]);
+        cache.poll(2, &samples);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key("p1"));
     }
 
     #[test]

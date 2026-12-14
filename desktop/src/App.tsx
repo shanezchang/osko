@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
-  Activity, Bookmark, Cpu, HardDrive, History, LayoutDashboard, ListTree, Moon,
+  Activity, ArrowLeft, Bookmark, Cpu, HardDrive, History, LayoutDashboard, ListTree, Moon,
   RefreshCw, Settings, Sun, Terminal, Zap,
 } from 'lucide-react';
 import { api } from './api';
@@ -39,6 +39,9 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<NavTab>('overview');
   const [mode, setMode] = useState<AppMode>('app');
   const [projects, setProjects] = useState(false);
+  const [hours, setHours] = useState(1);
+  const [brush, setBrush] = useState<[number, number] | null>(null);
+  const [returnTab, setReturnTab] = useState<'timeline' | 'overview' | null>(null);
   const [lang, setLang] = useState<Lang>(() => localStorage.getItem('osko.lang') === 'en' ? 'en' : 'zh');
   const [theme, setTheme] = useState<ThemeMode>(() => localStorage.getItem('osko.theme') === 'dark' ? 'dark' : 'light');
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
@@ -65,10 +68,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     localStorage.setItem('osko.theme', theme);
     document.documentElement.classList.toggle('dark', theme === 'dark');
+    const ground = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', ground);
   }, [theme]);
   useEffect(() => { stage.current?.scrollTo(0, 0); }, [tab, mode, projects]);
 
   const navigate = (next: NavTab) => {
+    setTarget(null);
+    setReturnTab(null);
+    if (next === 'developer') setProjects(false);
     if (next === 'memory' || next === 'processes') {
       setMode(next === 'memory' ? 'memory' : 'live');
       setTab('processes');
@@ -76,12 +84,17 @@ export const App: React.FC = () => {
       setTab(next);
     }
   };
-  const replay = useCallback((ts: number) => {
+  const replay = useCallback((ts: number, from?: 'overview' | 'timeline') => {
+    setReturnTab(from ?? null);
     setTarget(ts);
     setTab('events');
     setRefreshTick((n) => n + 1);
     stage.current?.scrollTo(0, 0);
   }, []);
+  const changeTarget = (ts: number | null) => {
+    if (ts == null && returnTab) navigate(returnTab);
+    else setTarget(ts);
+  };
   useEffect(() => {
     if (!isTauri()) return;
     const subscription = listen<{ Ok: number } | { Err: string }>('osko-bookmark', ({ payload }) => {
@@ -104,16 +117,18 @@ export const App: React.FC = () => {
     }
   }, [lang, refreshTick]);
   usePolling(pollLive, 2000);
+  const historyRequest = useRef(0);
   const pollOverview = useCallback(async () => {
-    try {
-      const [bundle, recent, memory] = await Promise.all([
-        api.getTimeline(0.25, 120), api.getEpisodes(1), api.getMemoryGrowth(1, 10),
-      ]);
-      setTimeline(bundle);
-      setEpisodes(recent);
-      setGrowth(memory);
-      setHistoryError('');
-    } catch (e) { setHistoryError(String(e)); }
+    const seq = ++historyRequest.current;
+    const [bundle, recent, memory] = await Promise.allSettled([
+      api.getTimeline(0.25, 180), api.getEpisodes(1), api.getMemoryGrowth(1, 10),
+    ]);
+    if (seq !== historyRequest.current) return;
+    setTimeline(bundle.status === 'fulfilled' ? bundle.value : null);
+    setEpisodes(recent.status === 'fulfilled' ? recent.value : null);
+    setGrowth(memory.status === 'fulfilled' ? memory.value : []);
+    const failure = [bundle, recent, memory].find((r) => r.status === 'rejected');
+    setHistoryError(failure?.status === 'rejected' ? String(failure.reason) : '');
   }, [refreshTick]);
   usePolling(pollOverview, 15000, tab === 'overview' && connected);
 
@@ -133,17 +148,20 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-full flex overflow-hidden">
-      <aside className="w-48 shrink-0 flex flex-col hairline-r bg-[var(--surface)]">
-        <div className="h-12 px-5 flex items-center gap-2 hairline-b">
+      <aside className="workspace-rail shrink-0 flex flex-col hairline-r bg-[var(--surface)]">
+        <div className="h-14 px-5 flex items-center gap-2 hairline-b">
           <span className="w-2.5 h-2.5 rounded-full bg-[var(--vermilion)]" />
-          <span className="font-bold text-sm">OSKO</span>
-          <span className="hint ml-auto font-mono-num">{snapshot ? `v${snapshot.daemon.version}` : 'WIN'}</span>
+          <span className="font-bold text-base tracking-tight">OSKO</span>
+          <span className="hint ml-auto font-mono-num" title={text('Collector version', '采集器版本')}>{snapshot ? `v${snapshot.daemon.version}` : 'WIN'}</span>
         </div>
-        <nav className="flex-1 p-2 space-y-1 overflow-y-auto" aria-label={text('Workspace', '工作台')}>
+        <nav className="flex-1 px-2.5 py-4 overflow-y-auto" aria-label={text('Workspace', '工作台')}>
           {tabs.map(([id, Icon, en, zh]) => (
-            <button key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--ground)] aria-[current=page]:bg-[var(--surface-elevated)] aria-[current=page]:text-[var(--ink)]">
-              <Icon size={16} color={tab === id ? 'var(--vermilion)' : 'currentColor'} />{text(en, zh)}
+            <button key={id} className="workspace-link" aria-current={tab === id ? 'page' : undefined} onClick={() => {
+              setReturnTab(null);
+              setTarget(null);
+              setTab(id);
+            }}>
+              <Icon size={16} strokeWidth={1.7} aria-hidden />{text(en, zh)}
             </button>
           ))}
         </nav>
@@ -153,12 +171,16 @@ export const App: React.FC = () => {
         </div>
       </aside>
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-12 px-5 shrink-0 flex items-center justify-between gap-3 hairline-b bg-[var(--surface-elevated)]">
+        <header className="h-14 px-5 shrink-0 flex items-center justify-between gap-3 hairline-b bg-[var(--surface-elevated)]">
           <div className="flex items-center gap-4 text-xs font-mono-num whitespace-nowrap">
             {connected && snapshot ? <>
-              <span>CPU <strong>{snapshot.host.cpu_total.toFixed(1)}%</strong></span>
-              <span>GPU <strong>{snapshot.host.gpu_pct == null ? '—' : `${snapshot.host.gpu_pct.toFixed(0)}%`}</strong></span>
-              <strong className="text-[var(--vermilion)]">{fmtWatts(snapshot.host.power_watts)}</strong>
+              <span className="inline-flex items-center gap-2 text-[var(--ink-secondary)]"><span className="status-lamp bg-[var(--teal)]" />{text('Live', '实时')} {fmtTime(snapshot.host.ts)}</span>
+              {tab !== 'overview' && <>
+                <span>CPU <strong>{snapshot.host.cpu_total.toFixed(1)}%</strong></span>
+                <span>GPU <strong>{snapshot.host.gpu_pct == null ? '—' : `${snapshot.host.gpu_pct.toFixed(0)}%`}</strong></span>
+                <strong>{fmtWatts(snapshot.host.power_watts)}</strong>
+              </>}
+              {tab === 'overview' && <span className="hint">{text('Sampling every', '采样间隔')} {snapshot.daemon.sample_interval_secs}s</span>}
             </> : <span className="hint">{error ? text('Offline · local history', '离线 · 本地历史') : text('Connecting…', '正在连接…')}</span>}
           </div>
           <div className="flex gap-1.5">
@@ -168,7 +190,7 @@ export const App: React.FC = () => {
             <button className="action" aria-label={text('Change theme', '切换主题')} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}</button>
           </div>
         </header>
-        <main ref={stage} className="flex-1 overflow-y-auto p-5">
+        <main ref={stage} className="flex-1 overflow-y-auto p-5" aria-label={tabs.find(([id]) => id === tab)?.[lang === 'zh' ? 3 : 2]}>
           <div className="max-w-6xl mx-auto space-y-4">
             {error && <div role="status" className="panel p-3 text-xs text-[var(--vermilion)] break-words">
               <button className="float-right underline" onClick={() => setTab('settings')}>{text('Settings', '设置')}</button>
@@ -176,12 +198,23 @@ export const App: React.FC = () => {
               {!isHistory && <p className="hint mt-2 select-text">{error}</p>}
             </div>}
             {markError && !dialog.current?.open && <p role="alert" className="hint">{markError}</p>}
+            {!snapshot && !error && <p className="hint" role="status">{text('Connecting to the local collector…', '正在连接本地采集器…')}</p>}
+            {tab === 'overview' && error && <div className="flex gap-2">
+              <button className="action" onClick={() => navigate('events')}>{text('Browse history', '查看历史现场')}</button>
+              <button className="action" onClick={() => navigate('power')}>{text('Energy ledger', '能耗账单')}</button>
+            </div>}
             {tab === 'overview' && connected && snapshot && <>
               {historyError && <p role="alert" className="hint">{text('History unavailable', '历史读取失败')} · {historyError}</p>}
-              <OverviewView lang={lang} snapshot={snapshot} timeline15m={timeline} growth1h={growth} episodes={episodes} onNavigate={navigate} onReplay={replay} />
+              <OverviewView lang={lang} snapshot={snapshot} timeline15m={timeline} growth1h={growth} episodes={episodes} onNavigate={navigate} refreshTick={refreshTick} onReplay={(ts) => replay(ts, 'overview')} />
             </>}
-            {tab === 'timeline' && <TimelineView lang={lang} refreshTick={refreshTick} onReplay={replay} />}
-            {tab === 'events' && <EventsView lang={lang} target={target} onTarget={setTarget} refreshTick={refreshTick} />}
+            {tab === 'timeline' && <TimelineView lang={lang} refreshTick={refreshTick} onReplay={(ts) => replay(ts, 'timeline')}
+              initialHours={hours} onHoursChange={setHours} initialBrush={brush} onBrush={setBrush} />}
+            {tab === 'events' && <>
+              {returnTab && target != null && <button className="text-action" onClick={() => changeTarget(null)}>
+                <ArrowLeft size={14} />{returnTab === 'timeline' ? text('Back to timeline', '返回时间线') : text('Back to overview', '返回总览')}
+              </button>}
+              <EventsView lang={lang} target={target} onTarget={changeTarget} refreshTick={refreshTick} />
+            </>}
             {tab === 'hardware' && connected && snapshot && <HardwareView lang={lang} snapshot={snapshot} />}
             {tab === 'storage' && connected && snapshot && <StorageNetView lang={lang} snapshot={snapshot} />}
             {tab === 'power' && <EnergyView lang={lang} snapshot={connected ? snapshot : null} refreshTick={refreshTick} />}

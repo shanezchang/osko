@@ -432,6 +432,8 @@ pub struct MemoryGrowthEntry {
 pub enum IpcRequest {
     Live,
     Health,
+    /// Read the latest health snapshot without changing the sampling cadence.
+    Probe,
     Cmdlines { pids: Vec<i32> },
     Ping,
     Shutdown,

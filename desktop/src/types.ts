@@ -323,7 +323,71 @@ export interface Episode {
   primary_app_name: string | null;
 }
 
+export interface ReplayBrief {
+  schema: 'osko.replay.v1';
+  ts: number;
+  sample_ts: number | null;
+  apps_from_ts: number | null;
+  apps_to_ts: number | null;
+  resolution_secs: number;
+  saved: boolean;
+  host_cpu_pct: number | null;
+  memory_bytes: number | null;
+  gpu_pct: number | null;
+  power_watts: number | null;
+  before_cpu: number | null;
+  after_cpu: number | null;
+  baseline_cpu: number | null;
+  apps: { name: string; cpu_avg: number; mem_peak: number }[];
+}
+
+export interface Diagnosis {
+  schema: 'osko.diagnose.v1';
+  from_ts: number;
+  to_ts: number;
+  covered_secs: number;
+  estimated_secs: number;
+  unknown_secs: number;
+  tiers: string[];
+  gaps: { from_ts: number; to_ts: number }[];
+  gap_count: number;
+  host_cpu_avg_pct: number | null;
+  host_cpu_peak_pct: number | null;
+  host_cpu_peak_tier: string | null;
+  before_cpu_pct: number | null;
+  after_cpu_pct: number | null;
+  baseline_cpu_pct: number | null;
+  memory_peak_bytes: number | null;
+  memory_peak_tier: string | null;
+  power_peak_w: number | null;
+  power_peak_tier: string | null;
+  power_peak_ts: number | null;
+  energy_wh: number | null;
+  estimated_wh: number | null;
+  measured_secs: number;
+  apps: ReplayBrief['apps'];
+  incident_count: number;
+}
+
+export interface Doctor {
+  schema: 'osko.doctor.v1';
+  status: 'ok' | 'warning' | 'error';
+  checked_ts: number;
+  daemon_online: boolean;
+  daemon_version: string | null;
+  sample_interval_secs: number | null;
+  total_samples: number | null;
+  db_readable: boolean;
+  last_write_ts: number | null;
+  age_secs: number | null;
+  minutes_24h: number | null;
+  last_minute_ts: number | null;
+  write_failures: number | null;
+  issues: string[];
+}
+
 export interface Replay {
+  brief: ReplayBrief;
   ts: number;
   resolution_secs: number;
   points: TimelinePoint[];

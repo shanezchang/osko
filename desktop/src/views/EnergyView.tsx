@@ -18,7 +18,7 @@ type Bill = Pick<Reading, 'energy_wh' | 'measured_secs' | 'estimated_secs'>;
 const LENGTH = { day: 10, month: 7, year: 4 };
 const MAX_DAYS = 3650; // get_energy_ledger caps daily rows; monthly rows span the full archive.
 
-function localDay(date: Date) {
+export function localDay(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
@@ -55,7 +55,7 @@ function coverage(row?: Bill) {
   return row ? row.measured_secs + row.estimated_secs : 0;
 }
 
-function wallKwh(row?: Bill) {
+export function wallKwh(row?: Bill) {
   const seconds = coverage(row);
   return row && seconds > 0 ? (row.energy_wh + 30 * seconds / 3600) / 0.87 / 1000 : null;
 }
@@ -161,7 +161,7 @@ function LivePower({ lang, snapshot, refreshTick }: Props) {
   );
 }
 
-function initialTariff() {
+export function initialTariff() {
   const raw = localStorage.getItem('osko.tariff');
   const saved = Number(raw);
   return raw?.trim() && Number.isFinite(saved) && saved >= 0 && saved <= 10 ? saved : 0.55;

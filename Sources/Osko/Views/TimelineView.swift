@@ -3,6 +3,7 @@ import SwiftUI
 struct TimelineView: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.colorScheme) private var scheme
+    @State private var diagnosis: DiagnosticRequest?
 
     var body: some View {
         ScrollView {
@@ -13,9 +14,8 @@ struct TimelineView: View {
                     rangePreset: store.timelineRange,
                     brushedRange: store.brushedRange,
                     hover: store.chartHover,
-                    onBrushCommit: { range in
-                        store.setBrushedRange(range)
-                    }
+                    onInspect: { diagnosis = .point($0) },
+                    onBrushCommit: { store.setBrushedRange($0) }
                 )
                 rangeAttributionCard
             }
@@ -24,12 +24,19 @@ struct TimelineView: View {
             .padding(.top, 6)
         }
         .softTopScrollEdge()
+        .sheet(item: $diagnosis) { DiagnosticSheet(request: $0) }
         .safeAreaInset(edge: .top, spacing: 0) {
             headerControls
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
                 .padding(.bottom, 8)
         }
+    }
+
+    private var selectionLabel: String? {
+        guard let brush = store.brushedRange else { return nil }
+        let clock = store.timelineRange == .d7 ? MetricFormat.clockMDHM : MetricFormat.clockHMS
+        return "[\(clock(brush.lowerBound)), \(clock(brush.upperBound)))"
     }
 
     private var headerControls: some View {
@@ -46,16 +53,14 @@ struct TimelineView: View {
 
                 Spacer()
 
-                if let brush = store.brushedRange {
+                if let selectionLabel {
                     HStack(spacing: 6) {
                         Image(systemName: "selection.pin.in.out")
                             .font(.system(size: 11))
                             .foregroundStyle(LoadTheme.memoryApp(scheme))
-                        Text(L(
-                            "Selected \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))",
-                            "已框选 \(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))"
-                        ))
+                        Text(verbatim: selectionLabel)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .help(L("Includes the start, excludes the end", "包含起点，不含终点"))
                         Button {
                             store.setBrushedRange(nil)
                         } label: {
@@ -70,13 +75,25 @@ struct TimelineView: View {
                     .padding(.vertical, 6)
                     .nativeGlassCapsule(tint: LoadTheme.memoryApp(scheme), interactive: true)
                 } else {
-                    Text(L("Drag across tracks to inspect a window", "拖动曲线可框选任意时段"))
+                    Text(L("Click for a point · Drag for a range", "单击查看时刻 · 拖动框选时段"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .glassEffect(.regular, in: Capsule())
                 }
+
+                Button(store.brushedRange == nil ? L("Inspect Time…", "诊断时刻…") : L("Diagnose Range…", "诊断选区…")) {
+                    if let brush = store.brushedRange {
+                        diagnosis = .interval(from: brush.lowerBound, to: brush.upperBound)
+                    } else {
+                        diagnosis = .point(store.timelinePoints.last?.ts ?? Int64(Date().timeIntervalSince1970))
+                    }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .help(L("Preview a redacted local report", "预览已脱敏的本地诊断报告"))
             }
         }
     }
@@ -86,11 +103,8 @@ struct TimelineView: View {
         let maxCpu = max(25.0, apps.map(\.cpuAvg).max() ?? 25.0)
         let maxMem = max(UInt64(512 * 1_048_576), apps.map(\.memPeak).max() ?? 1)
         let titleText: String = {
-            if let brush = store.brushedRange {
-                return L(
-                    "Window Attribution (\(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound)))",
-                    "时段占用（\(MetricFormat.clockHM(brush.lowerBound)) – \(MetricFormat.clockHM(brush.upperBound))）"
-                )
+            if let selectionLabel {
+                return L("Window Attribution \(selectionLabel)", "时段占用 \(selectionLabel)")
             }
             return L("Top Consumers · Last \(store.timelineRange.label)", "近 \(store.timelineRange.label) 占用排行")
         }()
@@ -211,9 +225,10 @@ struct MultiTrackTimelineCard: View {
     let points: [TimelinePointDTO]
     let incidents: [IncidentDTO]
     let rangePreset: TimeRangePreset
-    let brushedRange: ClosedRange<Int64>?
+    let brushedRange: Range<Int64>?
     let hover: ChartHoverState
-    let onBrushCommit: (ClosedRange<Int64>?) -> Void
+    let onInspect: (Int64) -> Void
+    let onBrushCommit: (Range<Int64>?) -> Void
 
     var body: some View {
         LiquidGlassPanel(padding: 16) {
@@ -244,6 +259,7 @@ struct MultiTrackTimelineCard: View {
                                 points: points,
                                 brushedRange: brushedRange,
                                 hover: hover,
+                                onInspect: onInspect,
                                 onBrushCommit: onBrushCommit
                             )
                         }
@@ -654,9 +670,10 @@ enum TimelineMath {
 /// Ultra-lightweight pointer overlay (only draws crosshair + brush rectangle at 120Hz).
 private struct TimelineOverlayLayer: View {
     let points: [TimelinePointDTO]
-    let brushedRange: ClosedRange<Int64>?
+    let brushedRange: Range<Int64>?
     let hover: ChartHoverState
-    let onBrushCommit: (ClosedRange<Int64>?) -> Void
+    let onInspect: (Int64) -> Void
+    let onBrushCommit: (Range<Int64>?) -> Void
 
     @Environment(\.colorScheme) private var scheme
 
@@ -736,9 +753,14 @@ private struct TimelineOverlayLayer: View {
                             let span = Double(lastTs - firstTs)
                             let t0 = firstTs + Int64((lo * span).rounded())
                             let t1 = firstTs + Int64((hi * span).rounded())
-                            onBrushCommit(t0...max(t0 + 5, t1))
+                            onBrushCommit(t0..<max(t0 + 1, t1))
                         }
                     }
+                    .exclusively(before: SpatialTapGesture().onEnded { tap in
+                        // Preserve the actual requested second, even inside a recording gap.
+                        let fraction = max(0, min(1, Double(tap.location.x / width)))
+                        onInspect(firstTs + Int64((fraction * Double(lastTs - firstTs)).rounded()))
+                    })
             )
         }
     }

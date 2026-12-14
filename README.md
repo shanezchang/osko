@@ -40,7 +40,7 @@
 
 ## Highlights
 
-Activity Monitor only shows what is happening *after* you open it. **Osko** separates lightweight background collection (`oskod`, a resident Rust daemon) from a native macOS 26 SwiftUI client so you can trace stutters, thermal spikes, memory leaks, and runaway processes hours or weeks after they occur.
+**Osko** keeps recording when you close the window. Open the Windows or macOS timeline to replay a moment or diagnose a range. The report separates observed time, legacy estimates and gaps, and compares CPU load with nearby intervals and the preceding week. Check the recorder with `osko doctor` or share a [read-only brief](#local-diagnostics-and-agent-access-18) with an existing assistant.
 
 <table>
   <tr>
@@ -216,7 +216,29 @@ osko app --days 7           # Observed applications and developer directories
 osko report --month 2026-12 # Also accepts --year YYYY or --days N
 ```
 
-Every subcommand supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=zh`) for Simplified Chinese output.
+The CLI supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=zh`) for Simplified Chinese. `osko mcp` is a separate stdio mode, not a human-readable command.
+
+### Local diagnostics and agent access (1.8)
+
+```bash
+osko doctor --json
+osko why --at 2026-12-13T10:16:15 --brief --json
+osko diagnose --from 2026-12-13T10:00 --to 2026-12-13T11:00 --json
+```
+
+A time is a Unix second or a local date/time. Intervals include the start and exclude the end (maximum 30 days, no future end). Omit `--json` for a readable report. A successful doctor query exits 0 even when it reports a degraded recorder: read `status` and `issues`. An offline daemon does not prevent querying recorded history. Unknown time is not idle time. Older, estimated energy is included in the total and reported separately.
+
+Use the optional [agent skill](skills/osko-diagnostics/SKILL.md) in a compatible skills directory, or configure a local MCP client to launch the **1.8 CLI**, not the desktop executable. Replace `osko` with its absolute path if the client does not inherit your shell PATH.
+
+```json
+{
+  "mcpServers": {
+    "osko": { "command": "osko", "args": ["mcp"] }
+  }
+}
+```
+
+The server reads newline-delimited JSON-RPC from stdin and exits at EOF. It never opens a network port. Its only tools are `osko_doctor` (no arguments), `osko_replay` (`ts`) and `osko_diagnose` (`from_ts`, `to_ts`), with integer Unix seconds. They expose `osko.doctor.v1`, `osko.replay.v1` and `osko.diagnose.v1`, respectively. The evidence includes up to five app display names, but no raw process lists, command lines, file paths, bookmark notes or OS log payloads. No tool accepts SQL, a database location, process actions or server management operations. The connected client decides where it sends results.
 
 <details>
 <summary>Sample <code>osko status</code> output</summary>

@@ -17,6 +17,9 @@ interface SparkChartProps {
   onHoverIndex?: (idx: number | null) => void;
   brushRange?: [number, number] | null;
   onBrushChange?: (range: [number, number] | null) => void;
+  onInspect?: (idx: number) => void;
+  cursorLabel?: string;
+  maxGapSeconds?: number;
 }
 
 export const SparkChart: React.FC<SparkChartProps> = ({
@@ -29,8 +32,12 @@ export const SparkChart: React.FC<SparkChartProps> = ({
   onHoverIndex,
   brushRange = null,
   onBrushChange,
+  onInspect,
+  cursorLabel,
+  maxGapSeconds,
 }) => {
-  const [draggingStart, setDraggingStart] = React.useState<number | null>(null);
+  const draggingStart = React.useRef<number | null>(null);
+  const dragged = React.useRef(false);
   const count = Math.max(0, ...series.map((s) => s.values.length));
 
   const computedMax = React.useMemo(() => {
@@ -101,7 +108,7 @@ export const SparkChart: React.FC<SparkChartProps> = ({
         lastValidIdx >= 0 &&
         hasValidTimestamps &&
         timestamps &&
-        timestamps[i] - timestamps[lastValidIdx] > gapThresholdSec
+        timestamps[i] - timestamps[lastValidIdx] > (maxGapSeconds ?? gapThresholdSec)
       ) {
         if (current.length > 0) {
           segments.push(current);
@@ -150,25 +157,37 @@ export const SparkChart: React.FC<SparkChartProps> = ({
     return Math.round(rel * (count - 1));
   };
 
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const idx = clientXToIdx(e);
     onHoverIndex?.(idx);
-    if (draggingStart != null && onBrushChange) {
-      const lo = Math.min(draggingStart, idx);
-      const hi = Math.max(draggingStart, idx);
-      if (hi - lo >= 2) onBrushChange([lo, hi]);
+    if (draggingStart.current != null && onBrushChange) {
+      const lo = Math.min(draggingStart.current, idx);
+      const hi = Math.max(draggingStart.current, idx);
+      if (hi !== lo) {
+        dragged.current = true;
+        onBrushChange([lo, hi]);
+      } else if (dragged.current) {
+        onBrushChange(null);
+      }
     }
   };
 
-  const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!onBrushChange || count < 3) return;
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0 || !e.isPrimary || !(onBrushChange || onInspect)) return;
     const idx = clientXToIdx(e);
-    setDraggingStart(idx);
-    onBrushChange(null);
+    dragged.current = false;
+    draggingStart.current = idx;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onHoverIndex?.(idx);
   };
 
-  const handleMouseUp = () => {
-    setDraggingStart(null);
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (draggingStart.current == null || !e.isPrimary) return;
+    if (!dragged.current) {
+      if (onInspect) onInspect(clientXToIdx(e));
+      else onBrushChange?.(null);
+    }
+    draggingStart.current = null;
   };
 
   if (count === 0) {
@@ -193,14 +212,15 @@ export const SparkChart: React.FC<SparkChartProps> = ({
       aria-valuemin={interactive ? 0 : undefined}
       aria-valuemax={interactive ? count - 1 : undefined}
       aria-valuenow={interactive ? position : undefined}
-      aria-valuetext={interactive ? current : undefined}
+      aria-valuetext={interactive ? cursorLabel ?? current : undefined}
       onFocus={() => { if (interactive) onHoverIndex(position); }}
       onBlur={() => onHoverIndex?.(null)}
       onKeyDown={(e) => {
         if (!interactive) return;
         const target: Record<string, number> = { ArrowLeft: position - 1, ArrowRight: position + 1, Home: 0, End: count - 1 };
         if (e.key === 'Escape') { onBrushChange?.(null); onHoverIndex(null); return; }
-        if (!(e.key in target)) return;
+        if (e.key === 'Enter' && onInspect) { e.preventDefault(); onInspect(position); return; }
+        if (!Object.hasOwn(target, e.key)) return;
         e.preventDefault();
         const next = Math.min(count - 1, Math.max(0, target[e.key]));
         if (e.shiftKey && onBrushChange) {
@@ -212,14 +232,12 @@ export const SparkChart: React.FC<SparkChartProps> = ({
       viewBox={`0 0 ${width} ${height}`}
       preserveAspectRatio="none"
       className="w-full block cursor-crosshair select-none"
-      style={{ height }}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={() => {
-        setDraggingStart(null);
-        onHoverIndex?.(null);
-      }}
-      onMouseDown={handleMouseDown}
-      onMouseUp={handleMouseUp}
+      style={{ height, touchAction: onBrushChange ? 'pan-y' : undefined }}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={() => { if (draggingStart.current == null) onHoverIndex?.(null); }}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onLostPointerCapture={() => { draggingStart.current = null; }}
     >
       {[0.25, 0.5, 0.75].map((frac) => {
         const y = padT + innerH * frac;
