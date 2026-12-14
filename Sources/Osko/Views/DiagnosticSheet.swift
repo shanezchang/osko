@@ -30,6 +30,26 @@ struct DiagnosticSheet: View {
         return interval ? .interval(from: from, to: Int64(end.timeIntervalSince1970)) : .point(from)
     }
 
+    // macOS DatePicker only exposes hours and minutes. Keep the selected
+    // sample's seconds visible and editable without rounding the brush.
+    private func timeField(_ label: String, selection: Binding<Date>) -> some View {
+        let seconds = Binding<Int>(
+            get: { Calendar.current.component(.second, from: selection.wrappedValue) },
+            set: { value in
+                let date = selection.wrappedValue
+                let delta = value - Calendar.current.component(.second, from: date)
+                selection.wrappedValue = date.addingTimeInterval(TimeInterval(delta))
+            }
+        )
+        return HStack(spacing: 5) {
+            DatePicker(label, selection: selection, displayedComponents: [.date, .hourAndMinute])
+            Stepper(value: seconds, in: 0...59) {
+                Text(String(format: "%02d", seconds.wrappedValue) + L("s", "秒")).monospacedDigit()
+            }
+            .accessibilityLabel(label + L(" seconds", "秒数"))
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -53,10 +73,9 @@ struct DiagnosticSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 14) {
-                    DatePicker(interval ? L("From", "开始") : L("At", "时刻"), selection: $start,
-                               displayedComponents: [.date, .hourMinuteAndSecond])
+                    timeField(interval ? L("From", "开始") : L("At", "时刻"), selection: $start)
                     if interval {
-                        DatePicker(L("To", "结束"), selection: $end, displayedComponents: [.date, .hourMinuteAndSecond])
+                        timeField(L("To", "结束"), selection: $end)
                     }
                 }
                 .datePickerStyle(.field)
