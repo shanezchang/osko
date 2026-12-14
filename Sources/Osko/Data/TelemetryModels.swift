@@ -881,12 +881,16 @@ public struct DatabaseStatsDTO: Sendable, Equatable {
 }
 
 public enum OskoPaths {
+    static var installationDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Osko", isDirectory: true)
+    }
+
     public static var dataDirectory: URL {
         if let custom = ProcessInfo.processInfo.environment["OSKO_DATA_DIR"], !custom.isEmpty {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Osko", isDirectory: true)
+        return installationDirectory
     }
 
     public static var dbURL: URL {

@@ -1,3 +1,5 @@
+pub mod diagnostics;
+pub mod doctor;
 pub mod recorder;
 pub mod profiles;
 
@@ -234,6 +236,9 @@ impl MonthlyEnergyRow {
 struct Usage {
     first_ts: Option<i64>,
     energy: EnergyTotals,
+    // Legacy activity can lack a power reading; it is still not measured time.
+    #[serde(default)]
+    legacy_active_secs: f64,
     disk_secs: f64,
     disk_read: f64,
     disk_write: f64,
@@ -255,6 +260,7 @@ impl Usage {
         let gpu = r.get::<_, Option<f64>>("gpu_pct")?;
         Ok(Self {
             first_ts: Some(ts),
+            legacy_active_secs: energy.estimated_secs,
             energy,
             disk_secs,
             disk_read: r.get::<_, f64>("disk_read_bps")? * disk_secs,
@@ -274,10 +280,21 @@ impl Usage {
         if let Some(ts) = other.first_ts {
             self.first_ts = Some(self.first_ts.map_or(ts, |old| old.min(ts)));
         }
+        // Preserve legacy-only totals, but never add logical I/O to physical I/O.
+        let modern = self.energy.active_secs > self.legacy_active_secs;
+        let incoming = other.energy.active_secs > other.legacy_active_secs;
+        if incoming && !modern {
+            self.disk_secs = 0.0;
+            self.disk_read = 0.0;
+            self.disk_write = 0.0;
+        }
+        if incoming || !modern {
+            self.disk_secs += other.disk_secs;
+            self.disk_read += other.disk_read;
+            self.disk_write += other.disk_write;
+        }
         self.energy.merge(&other.energy);
-        self.disk_secs += other.disk_secs;
-        self.disk_read += other.disk_read;
-        self.disk_write += other.disk_write;
+        self.legacy_active_secs += other.legacy_active_secs;
         self.net_in += other.net_in;
         self.net_out += other.net_out;
         self.cpu_sum += other.cpu_sum;
@@ -289,6 +306,27 @@ impl Usage {
         self.fan = max(self.fan, other.fan);
     }
 
+    // A prefix without timestamps can only be estimated up to the start of
+    // the next segment. Scale integrals together, never the observed peaks.
+    fn cap_duration(&mut self, limit: f64) {
+        let e = &mut self.energy;
+        if e.active_secs <= limit || e.active_secs <= 0.0 {
+            return;
+        }
+        let ratio = limit.max(0.0) / e.active_secs;
+        for v in [
+            &mut e.active_secs, &mut e.measured_secs, &mut e.energy_wh, &mut e.estimated_secs,
+            &mut e.estimated_wh, &mut e.idle_secs, &mut e.busy_secs, &mut self.disk_secs,
+            &mut self.disk_read, &mut self.disk_write, &mut self.net_in, &mut self.net_out,
+            &mut self.cpu_sum, &mut self.gpu_sum, &mut self.gpu_secs, &mut self.legacy_active_secs,
+        ] {
+            *v *= ratio;
+        }
+        for v in [&mut e.cpu_wh, &mut e.gpu_wh, &mut e.idle_wh, &mut e.active_wh].into_iter().flatten() {
+            *v *= ratio;
+        }
+    }
+
     fn day(&self, day: String) -> DailyEnergyRow {
         let e = &self.energy;
         DailyEnergyRow {
@@ -298,7 +336,7 @@ impl Usage {
             measured_secs: e.measured_secs.round() as u64,
             energy_wh: e.energy_wh,
             estimated_wh: e.estimated_wh,
-            estimated_secs: e.estimated_secs.round() as u64,
+            estimated_secs: ((e.measured_secs + e.estimated_secs).round() - e.measured_secs.round()) as u64,
             power_avg_w: e.power_avg_w(),
             power_peak_w: e.power_peak_w,
             peak_ts: e.peak_ts,
@@ -323,6 +361,11 @@ struct Bucket {
     day: String,
     usage: Usage,
     count: i64,
+    // Last accounted endpoint (the minute edge when it contains a carry).
+    through_ts: Option<i64>,
+    legacy: bool,
+    // Offset of the first modern interval's start within a hot minute.
+    first_modern: Option<f64>,
     minute_mask: Option<u64>,
     // A UTC hour can straddle local midnight (e.g. India or Nepal). Retain
     // the exact local-day fragments only for such hours, even after pruning.
@@ -349,6 +392,8 @@ fn visit_buckets(
          FROM {table} t WHERE ts BETWEEN ?1 AND ?2 ORDER BY ts"
     ))?;
     let modern = stmt.column_index("measured_secs").is_ok();
+    let tracked = stmt.column_index("through_ts").is_ok();
+    let has_legacy_secs = stmt.column_index("legacy_active_secs").is_ok();
     let mut rows = stmt.query(params![from, to])?;
     while let Some(r) = rows.next()? {
         let ts = r.get("ts")?;
@@ -375,10 +420,19 @@ fn visit_buckets(
             let secs = if hours { count as f64 * 60.0 } else { count.min(12) as f64 * 5.0 };
             (EnergyTotals::legacy(secs, r.get("power_watts")?), secs)
         };
+        let mut usage = Usage::from_row(r, ts, e, disk_secs)?;
+        if measured.is_none() {
+            usage.legacy_active_secs = usage.energy.active_secs;
+        } else if has_legacy_secs && let Some(secs) = r.get("legacy_active_secs")? {
+            usage.legacy_active_secs = secs;
+        }
         visit(ts, Bucket {
             day: r.get("local_day")?,
-            usage: Usage::from_row(r, ts, e, disk_secs)?,
+            usage,
             count,
+            legacy: measured.is_none(),
+            through_ts: if tracked { r.get::<_, Option<i64>>("through_ts")?.or(Some(ts - 1)) } else { None },
+            first_modern: None,
             minute_mask: if hours && modern { r.get("minute_mask")? } else { None },
             day_parts: if hours && modern { r.get("day_parts")? } else { None },
         })?;
@@ -389,6 +443,12 @@ fn visit_buckets(
 /// Hot samples are grouped by the minute receiving the interval, not just the
 /// minute containing the endpoint. This is also the crash-recovery path.
 fn hot_minutes(db: &Connection, from: i64, to: i64) -> Result<BTreeMap<i64, Bucket>> {
+    hot_after(db, from, to, None)
+}
+
+fn hot_after(
+    db: &Connection, from: i64, to: i64, through: Option<i64>,
+) -> Result<BTreeMap<i64, Bucket>> {
     let mut result = BTreeMap::<i64, Bucket>::new();
     let mut stmt = db.prepare(
         "SELECT t.*, cpu_total AS cpu_avg, date(ts,'unixepoch','localtime') AS local_day,
@@ -401,6 +461,9 @@ fn hot_minutes(db: &Connection, from: i64, to: i64) -> Result<BTreeMap<i64, Buck
         let ts: i64 = r.get("ts")?;
         let minute = ts.div_euclid(60) * 60;
         let dt: Option<f64> = if modern { r.get("dt_secs")? } else { None };
+        if through.is_some_and(|last| ts <= last || dt.is_none()) {
+            continue;
+        }
         let carry = if dt.is_some() { r.get("carry_secs")? } else { 0.0 };
         let power = r.get("power_watts")?;
         for (bucket, end, secs, is_sample) in [
@@ -414,8 +477,24 @@ fn hot_minutes(db: &Connection, from: i64, to: i64) -> Result<BTreeMap<i64, Buck
             if b.day.is_empty() {
                 b.day = r.get(if is_sample { "local_day" } else { "prev_day" })?;
             }
-            b.count += i64::from(is_sample);
-            let inside = is_sample && (from..=to).contains(&ts);
+            // Pre-interval hot rows used an adaptive cadence too. Their nominal
+            // five seconds cannot overlap the preceding endpoint or a minute edge.
+            let secs = if dt.is_none() {
+                secs.min((end - b.through_ts.unwrap_or(bucket)) as f64)
+            } else {
+                secs
+            };
+            b.through_ts = Some(end);
+            if is_sample {
+                b.count += 1;
+                if dt.is_some() && b.first_modern.is_none() {
+                    let offset = ((ts - bucket) as f64 - secs).max(0.0);
+                    b.first_modern = Some(offset);
+                    b.usage.cap_duration(offset);
+                }
+            }
+            // An endpoint at `to` closes an interval, but its peak belongs to the next window.
+            let inside = is_sample && (from..to).contains(&ts);
             let secs = secs.min(end.saturating_sub(from) as f64)
                 - end.saturating_sub(to).max(0) as f64;
             if secs <= 0.0 && !inside {
@@ -436,6 +515,9 @@ fn hot_minutes(db: &Connection, from: i64, to: i64) -> Result<BTreeMap<i64, Buck
                 secs
             };
             let mut usage = Usage::from_row(r, if is_sample { ts } else { bucket }, e, disk_secs)?;
+            if dt.is_none() {
+                usage.legacy_active_secs = secs;
+            }
             if !inside {
                 usage.cpu_temp = None;
                 usage.gpu_temp = None;
@@ -444,7 +526,37 @@ fn hot_minutes(db: &Connection, from: i64, to: i64) -> Result<BTreeMap<i64, Buck
             b.usage.merge(&usage);
         }
     }
+    for (ts, b) in &mut result {
+        let width = (to.min(*ts + 60) - from.max(*ts)).max(0);
+        b.usage.cap_duration(width as f64);
+    }
     Ok(result)
+}
+
+// The same merge runs in the live reader, the normal flush and crash recovery.
+// Old summaries have no interval or peak timestamps. When *all* old endpoints
+// remain, use their bounded cadence to avoid inventing activity in a gap.
+fn append_usage(db: &Connection, ts: i64, prefix: &mut Bucket, mut tail: Bucket) -> Result<()> {
+    let old = &mut prefix.usage;
+    if prefix.legacy {
+        let mut limit = tail.first_modern.unwrap_or(60.0).min(60.0 - tail.usage.energy.active_secs);
+        let (count, secs): (i64, f64) = db.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(MIN(5,ts-prev)),0) FROM (
+                 SELECT ts,LAG(ts,1,?1) OVER (ORDER BY ts) AS prev FROM system_hot
+                 WHERE ts>=?1 AND ts<?1+60 AND dt_secs IS NULL
+             )", [ts], |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if count == prefix.count {
+            limit = limit.min(secs);
+        }
+        old.cap_duration(limit);
+        old.disk_secs = 0.0;
+        old.disk_read = 0.0;
+        old.disk_write = 0.0;
+    }
+    tail.usage.cap_duration(60.0 - old.energy.active_secs);
+    old.merge(&tail.usage);
+    Ok(())
 }
 
 /// Prefer the permanent tier, except at a window edge where the complete
@@ -453,7 +565,7 @@ fn usage_by_day(
     db: &Connection, from: i64, to: i64, include_live: bool,
 ) -> Result<BTreeMap<String, Usage>> {
     let mut days = BTreeMap::<String, Usage>::new();
-    if to < from {
+    if to <= from {
         return Ok(days);
     }
     let mut minutes = BTreeMap::new();
@@ -469,7 +581,7 @@ fn usage_by_day(
         if whole {
             days.entry(day).or_default().merge(&u);
         } else if let Some(ts) = u.energy.peak_ts
-            && (from..=to).contains(&ts)
+            && (from..to).contains(&ts)
         {
             // No remaining sub-buckets: only the observed peak is locatable.
             let e = &mut days.entry(day).or_default().energy;
@@ -484,7 +596,16 @@ fn usage_by_day(
             mask != 0 && from <= ts + i64::from(mask.trailing_zeros()) * 60
                 && ts + i64::from(64 - mask.leading_zeros()) * 60 <= to
         });
-        if !whole && minutes.range(ts..end).count() as i64 == h.count {
+        if !whole && minutes.range(ts..end).next().is_some() {
+            // Even a partially pruned hour can still have usable finer buckets.
+            // Keep a locatable peak from its expired prefix, never its totals.
+            if let Some(parts) = h.day_parts {
+                for (day, u) in serde_json::from_str::<BTreeMap<String, Usage>>(&parts)? {
+                    add(day, u, false);
+                }
+            } else {
+                add(h.day, h.usage, false);
+            }
             return Ok(());
         }
         // Removing the lower tiers also handles a partially-pruned first hour.
@@ -499,7 +620,8 @@ fn usage_by_day(
             }
         }
         if let Some(parts) = h.day_parts {
-            for (day, u) in serde_json::from_str::<BTreeMap<String, Usage>>(&parts)? {
+            for (day, mut u) in serde_json::from_str::<BTreeMap<String, Usage>>(&parts)? {
+                u.legacy_active_secs = u.legacy_active_secs.max(u.energy.estimated_secs);
                 let covered = whole || db.query_row(
                     "SELECT MAX(?1,unixepoch(?3,'utc'))>=?4 AND MIN(?2,unixepoch(?3,'+1 day','utc'))<=?5",
                     params![ts, end, day, from, to], |r| r.get::<_,bool>(0),
@@ -511,16 +633,48 @@ fn usage_by_day(
         }
         Ok(())
     })?;
-    for (ts, m) in minutes {
-        if ts > to || ts + 60 <= from {
+    for (ts, mut m) in minutes {
+        if ts >= to || ts + 60 <= from {
             continue;
         }
-        let whole = from <= ts && ts + 60 <= to;
-        if hot.get(&ts).is_some_and(|b| b.count > m.count || (!whole && b.count == m.count)) {
-            continue;
+        // A live window ending at 'now' can already contain a settled prefix.
+        // Without proof of that, keep only the clipped hot rows and known peak.
+        let end = to.min(ts + 60);
+        let prefix_inside = if m.legacy {
+            hot.get(&ts).and_then(|b| b.first_modern).is_some_and(|start| start <= (end - ts) as f64)
+        } else {
+            m.through_ts.is_some_and(|last| (ts..=end).contains(&last))
+                && m.usage.energy.active_secs <= (end - ts) as f64
+        };
+        let covered = from <= ts && (end == ts + 60 || prefix_inside);
+        if covered && end < ts + 60 && m.through_ts == Some(end) {
+            // The settled prefix includes the excluded tick. Keep its integral,
+            // but only surviving in-range samples can replace a peak at that tick.
+            let samples = hot.get(&ts).map(|b| &b.usage);
+            if m.usage.energy.peak_ts == Some(end) {
+                m.usage.energy.power_peak_w = samples.and_then(|u| u.energy.power_peak_w);
+                m.usage.energy.peak_ts = samples.and_then(|u| u.energy.peak_ts);
+            }
+            m.usage.cpu_temp = samples.and_then(|u| u.cpu_temp);
+            m.usage.gpu_temp = samples.and_then(|u| u.gpu_temp);
+            m.usage.fan = samples.and_then(|u| u.fan);
         }
-        hot.remove(&ts);
-        add(m.day, m.usage, whole);
+        if covered && let Some(b) = hot.remove(&ts) {
+            if (m.legacy && b.first_modern.is_some()) || (m.through_ts.is_some() && b.through_ts > m.through_ts) {
+                let through = m.through_ts.unwrap_or(ts - 1);
+                let start = if m.legacy { ts } else { through.max(ts) };
+                if let Some(tail) = hot_after(db, start, end, Some(through))?.remove(&ts)
+                    && tail.count > 0
+                {
+                    append_usage(db, ts, &mut m, tail)?;
+                    m.usage.cap_duration((end - ts) as f64);
+                }
+            } else if m.through_ts.is_none() && !m.legacy && b.count > m.count {
+                // Read-only 1.7 databases have no per-minute watermark yet.
+                m.usage = b.usage;
+            }
+        }
+        add(m.day, m.usage, covered);
     }
     for b in hot.into_values() {
         if b.usage.first_ts.is_some() {
@@ -530,7 +684,8 @@ fn usage_by_day(
     Ok(days)
 }
 
-fn store_energy(db: &Connection, table: &str, ts: i64, e: &EnergyTotals, disk_secs: f64) -> Result<()> {
+fn store_usage(db: &Connection, table: &str, ts: i64, u: &Usage) -> Result<()> {
+    let e = &u.energy;
     let (source, width) = match table {
         "system_minute" => ("system_hot", 60),
         "system_hour" => ("system_minute", 3600),
@@ -540,19 +695,14 @@ fn store_energy(db: &Connection, table: &str, ts: i64, e: &EnergyTotals, disk_se
         &format!("UPDATE {table} SET active_secs=?2, measured_secs=?3, energy_wh=?4,
              estimated_wh=?5, estimated_secs=?6, power_watts=?7, power_peak_w=?8, peak_ts=?9,
              cpu_wh=?10, gpu_wh=?11, idle_wh=?12, active_wh=?13, idle_secs=?14, busy_secs=?15,
-             disk_secs=?16, pagefile_available=(
-                 SELECT CASE WHEN COUNT(pagefile_available)=COUNT(*) THEN MAX(pagefile_available) END
+             disk_secs=?16, legacy_active_secs=?17, pagefile_available=(
+                 SELECT CASE WHEN ?17=0 AND COUNT(pagefile_available)=COUNT(*) THEN MAX(pagefile_available) END
                  FROM {source} WHERE ts>=?1 AND ts<?1+{width}
              ) WHERE ts=?1"),
         params![ts, e.active_secs, e.measured_secs, e.energy_wh, e.estimated_wh, e.estimated_secs,
                 e.power_avg_w(), e.power_peak_w, e.peak_ts, e.cpu_wh, e.gpu_wh,
-                e.idle_wh, e.active_wh, e.idle_secs, e.busy_secs, disk_secs],
+                e.idle_wh, e.active_wh, e.idle_secs, e.busy_secs, u.disk_secs, u.legacy_active_secs],
     )?;
-    Ok(())
-}
-
-fn store_usage(db: &Connection, table: &str, ts: i64, u: &Usage) -> Result<()> {
-    store_energy(db, table, ts, &u.energy, u.disk_secs)?;
     let rate = |sum: f64, secs: f64| (secs > 0.0).then(|| sum / secs);
     db.execute(
         &format!("UPDATE {table} SET disk_read_bps=?2, disk_write_bps=?3, net_in_bps=?4,
@@ -561,7 +711,8 @@ fn store_usage(db: &Connection, table: &str, ts: i64, u: &Usage) -> Result<()> {
                 rate(u.disk_write,u.disk_secs).unwrap_or_default(),
                 rate(u.net_in,u.energy.active_secs).unwrap_or_default(),
                 rate(u.net_out,u.energy.active_secs).unwrap_or_default(),
-                rate(u.cpu_sum,u.energy.active_secs), rate(u.gpu_sum,u.gpu_secs)],
+                rate(u.cpu_sum,u.energy.active_secs).filter(|_| table == "system_hour"),
+                rate(u.gpu_sum,u.gpu_secs).filter(|_| table == "system_hour")],
     )?;
     Ok(())
 }
@@ -570,40 +721,143 @@ fn store_usage(db: &Connection, table: &str, ts: i64, u: &Usage) -> Result<()> {
 /// pruning/archiving. Never replace a finalized minute with a pruned tail.
 fn recover_hot_minutes(db: &Connection, before_ts: i64) -> Result<()> {
     let mut stmt = db.prepare(
-        "SELECT (s.ts / 60) * 60 AS bucket FROM system_hot s
+        "SELECT DISTINCT (s.ts / 60) * 60 AS bucket FROM system_hot s
          LEFT JOIN system_minute m ON m.ts=(s.ts / 60) * 60
-         WHERE s.ts < ?1
-           AND NOT EXISTS (SELECT 1 FROM system_hour WHERE ts=(s.ts / 3600) * 3600)
-         GROUP BY bucket
-         HAVING MAX(m.ts) IS NULL OR
-                (MAX(m.measured_secs) IS NOT NULL AND COUNT(s.dt_secs)>MAX(m.sample_count))",
+         WHERE s.ts < ?1 AND (m.ts IS NULL OR
+             (s.dt_secs IS NOT NULL AND s.ts > COALESCE(m.through_ts,m.ts-1)))
+           AND NOT EXISTS (SELECT 1 FROM system_hour WHERE ts=(s.ts / 3600) * 3600)",
     )?;
     let missing: Vec<i64> = stmt.query_map([before_ts], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    if missing.is_empty() {
+    for ts in missing {
+        persist_minute(db, ts, None, &[])?;
+    }
+    Ok(())
+}
+
+// The watermark and both rollups commit in the caller's transaction. A retry
+// with no later endpoint cannot add the same app bytes or energy a second time.
+fn persist_minute(
+    db: &Connection, ts: i64, sys: Option<&MinuteSystemRow>, apps: &[(i64, &MinuteAppRow)],
+) -> Result<()> {
+    let mut prior = Bucket::default();
+    visit_buckets(db, false, ts, ts, |_, b| { prior = b; Ok(()) })?;
+    let through = prior.through_ts.unwrap_or(ts - 1);
+    let after = (prior.count > 0).then_some(through);
+    let start = if prior.legacy { ts } else { through.max(ts) };
+    let mut tail = hot_after(db, start, ts + 60, after)?.remove(&ts).unwrap_or_default();
+    if tail.count == 0 && (sys.is_none() || prior.count > 0 && !prior.legacy) {
         return Ok(());
     }
-    let hot = hot_minutes(db, i64::MIN, before_ts)?;
-    for ts in missing {
-        let bucket = hot.get(&ts).context("missing hot minute during recovery")?;
-        db.execute(
-            "INSERT OR REPLACE INTO system_minute (
-                ts, cpu_avg, cpu_user, cpu_system, cpu_peak,
-                mem_used, mem_app, mem_wired, mem_compressed, mem_cached, mem_physical,
-                swap_used, mem_pressure_max, gpu_pct,
-                disk_read_bps, disk_write_bps, net_in_bps, net_out_bps,
-                battery_pct, thermal_max, load_1m, sample_count, cpu_temp_c, gpu_temp_c, fan_rpm_max
-             ) SELECT ?1, AVG(cpu_total), AVG(cpu_user), AVG(cpu_system), MAX(cpu_total),
-                CAST(AVG(mem_used) AS INTEGER), CAST(AVG(mem_app) AS INTEGER),
-                CAST(AVG(mem_wired) AS INTEGER), CAST(AVG(mem_compressed) AS INTEGER),
-                CAST(AVG(mem_cached) AS INTEGER), MAX(mem_physical),
-                MAX(CASE WHEN pagefile_available=0 THEN 0 ELSE swap_used END), MAX(mem_pressure), AVG(gpu_pct),
-                0, 0, 0, 0, AVG(battery_pct), MAX(thermal), AVG(load_1m), COUNT(*),
-                AVG(cpu_temp_c), AVG(gpu_temp_c), MAX(fan_rpm_max)
-             FROM system_hot WHERE ts>=?1 AND ts<?1+60 HAVING COUNT(*)>0",
-            [ts],
+    // The accumulator includes ticks missed by a failed hot write. Prefer it
+    // unless an interrupted collector left additional unflushed samples.
+    let sys = sys.filter(|s| i64::from(s.sample_count) >= tail.count);
+    let count = sys.map_or(tail.count, |s| i64::from(s.sample_count));
+    // After a restart, only the clipped hot integral can exclude an interval
+    // that reaches back into the already settled prefix.
+    if let Some(s) = sys && tail.first_modern.is_none_or(|offset| offset >= (start - ts) as f64) {
+        let secs = s.energy.active_secs;
+        tail.usage = Usage {
+            first_ts: Some(ts), energy: s.energy.clone(), legacy_active_secs: s.energy.estimated_secs,
+            disk_secs: s.disk_secs, disk_read: s.disk_read_bps * s.disk_secs,
+            disk_write: s.disk_write_bps * s.disk_secs,
+            net_in: s.net_in_bps * secs, net_out: s.net_out_bps * secs,
+            ..Usage::default()
+        };
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    let last = tail.through_ts.unwrap_or(through);
+    append_usage(db, ts, &mut prior, tail)?;
+    let weight = count as f64 / (prior.count + count) as f64;
+    db.execute(
+        "INSERT INTO system_minute (
+             ts, cpu_avg, cpu_user, cpu_system, cpu_peak,
+             mem_used, mem_app, mem_wired, mem_compressed, mem_cached, mem_physical,
+             swap_used, mem_pressure_max, gpu_pct, disk_read_bps, disk_write_bps, net_in_bps, net_out_bps,
+             battery_pct, thermal_max, load_1m, sample_count, cpu_temp_c, gpu_temp_c, fan_rpm_max, through_ts
+         ) SELECT ?1, COALESCE(?2,AVG(cpu_total)), COALESCE(?3,AVG(cpu_user)),
+             COALESCE(?4,AVG(cpu_system)), COALESCE(?5,MAX(cpu_total)),
+             COALESCE(?6,CAST(AVG(mem_used) AS INTEGER)), COALESCE(?7,CAST(AVG(mem_app) AS INTEGER)),
+             COALESCE(?8,CAST(AVG(mem_wired) AS INTEGER)), COALESCE(?9,CAST(AVG(mem_compressed) AS INTEGER)),
+             COALESCE(?10,CAST(AVG(mem_cached) AS INTEGER)), COALESCE(?11,MAX(mem_physical)),
+             COALESCE(?12,MAX(CASE WHEN pagefile_available=1 THEN swap_used ELSE 0 END)),
+             COALESCE(?13,MAX(mem_pressure)), COALESCE(?14,AVG(gpu_pct)), 0, 0, 0, 0,
+             COALESCE(?15,AVG(battery_pct)), COALESCE(?16,MAX(thermal)), COALESCE(?17,AVG(load_1m)), ?18,
+             COALESCE(?19,AVG(cpu_temp_c)), COALESCE(?20,AVG(gpu_temp_c)), COALESCE(?21,MAX(fan_rpm_max)), ?22
+         FROM system_hot WHERE ts>?23 AND ts<?1+60 AND (?24=0 OR dt_secs IS NOT NULL)
+         ON CONFLICT(ts) DO UPDATE SET
+             cpu_avg=cpu_avg+(excluded.cpu_avg-cpu_avg)*?25,
+             cpu_user=cpu_user+(excluded.cpu_user-cpu_user)*?25,
+             cpu_system=cpu_system+(excluded.cpu_system-cpu_system)*?25,
+             cpu_peak=MAX(cpu_peak,excluded.cpu_peak),
+             mem_used=CAST(mem_used+(excluded.mem_used-mem_used)*?25 AS INTEGER),
+             mem_app=CAST(mem_app+(excluded.mem_app-mem_app)*?25 AS INTEGER),
+             mem_wired=CAST(mem_wired+(excluded.mem_wired-mem_wired)*?25 AS INTEGER),
+             mem_compressed=CAST(mem_compressed+(excluded.mem_compressed-mem_compressed)*?25 AS INTEGER),
+             mem_cached=CAST(mem_cached+(excluded.mem_cached-mem_cached)*?25 AS INTEGER),
+             mem_physical=excluded.mem_physical,
+             swap_used=CASE WHEN measured_secs IS NULL THEN excluded.swap_used ELSE MAX(swap_used,excluded.swap_used) END,
+             mem_pressure_max=MAX(mem_pressure_max,excluded.mem_pressure_max),
+             gpu_pct=COALESCE(gpu_pct+(excluded.gpu_pct-gpu_pct)*?25,excluded.gpu_pct,gpu_pct),
+             battery_pct=COALESCE(battery_pct+(excluded.battery_pct-battery_pct)*?25,excluded.battery_pct,battery_pct),
+             thermal_max=MAX(thermal_max,excluded.thermal_max), load_1m=load_1m+(excluded.load_1m-load_1m)*?25,
+             cpu_temp_c=COALESCE(cpu_temp_c+(excluded.cpu_temp_c-cpu_temp_c)*?25,excluded.cpu_temp_c,cpu_temp_c),
+             gpu_temp_c=COALESCE(gpu_temp_c+(excluded.gpu_temp_c-gpu_temp_c)*?25,excluded.gpu_temp_c,gpu_temp_c),
+             fan_rpm_max=COALESCE(MAX(fan_rpm_max,excluded.fan_rpm_max),excluded.fan_rpm_max,fan_rpm_max),
+             sample_count=sample_count+excluded.sample_count, through_ts=excluded.through_ts",
+        params![ts, sys.map(|s| s.cpu_avg), sys.map(|s| s.cpu_user), sys.map(|s| s.cpu_system),
+                sys.map(|s| s.cpu_peak), sys.map(|s| s.mem_used), sys.map(|s| s.mem_app),
+                sys.map(|s| s.mem_wired), sys.map(|s| s.mem_compressed), sys.map(|s| s.mem_cached),
+                sys.map(|s| s.mem_physical), sys.map(|s| s.swap_used), sys.map(|s| s.mem_pressure_max),
+                sys.and_then(|s| s.gpu_pct), sys.and_then(|s| s.battery_pct), sys.map(|s| s.thermal_max),
+                sys.map(|s| s.load_1m), count, sys.and_then(|s| s.cpu_temp_c), sys.and_then(|s| s.gpu_temp_c),
+                sys.and_then(|s| s.fan_rpm_max), last, through, prior.count, weight],
+    )?;
+    store_usage(db, "system_minute", ts, &prior.usage)?;
+
+    if prior.count > 0 {
+        // A pre-upgrade app may be absent from this batch and return later.
+        // Freeze its original weight before the minute grows again.
+        db.execute("UPDATE app_minute SET sample_count=?2 WHERE ts=?1 AND sample_count IS NULL",
+            params![ts, prior.count])?;
+    }
+    let mut insert = db.prepare_cached(
+        "INSERT INTO app_minute (ts,app_id,cpu_avg,cpu_peak,mem_avg,mem_peak,mem_end,
+             wakeups_avg,disk_bytes,proc_count,sample_count)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(ts,app_id) DO UPDATE SET
+             cpu_avg=(cpu_avg*sample_count+?3*?11)/(sample_count+?11),
+             cpu_peak=MAX(cpu_peak,?4),
+             mem_avg=(mem_avg*sample_count+?5*?11)/(sample_count+?11),
+             mem_peak=MAX(mem_peak,?6), mem_end=?7,
+             wakeups_avg=(wakeups_avg*sample_count+?8*?11)/(sample_count+?11),
+             disk_bytes=disk_bytes+?9, proc_count=?10, sample_count=sample_count+?11",
+    )?;
+    if sys.is_some() {
+        for (id, a) in apps {
+            insert.execute(params![ts, id, a.cpu_avg, a.cpu_peak, a.mem_avg, a.mem_peak,
+                a.mem_end, a.wakeups_avg, a.disk_bytes, a.proc_count, count])?;
+        }
+    } else {
+        // app_hot is intentionally lower cadence. Only use the observed rows
+        // for an interrupted flush; do not synthesize the missing app ticks.
+        let mut stmt = db.prepare(
+            "WITH totals AS (
+                 SELECT a.app_id,AVG(a.cpu),MAX(a.cpu),CAST(AVG(a.mem) AS INTEGER),MAX(a.mem),
+                        AVG(a.wakeups),SUM(CAST(a.disk_bps*COALESCE(s.dt_secs,5) AS INTEGER)),COUNT(*),MAX(a.ts) AS last
+                 FROM app_hot a JOIN system_hot s USING(ts)
+                 WHERE a.ts>?1 AND a.ts<?2+60 AND (?3=0 OR s.dt_secs IS NOT NULL) GROUP BY a.app_id
+             ) SELECT totals.*,a.mem,a.proc_count FROM totals
+               JOIN app_hot a ON a.ts=totals.last AND a.app_id=totals.app_id",
         )?;
-        store_usage(db, "system_minute", ts, &bucket.usage)?;
+        let mut rows = stmt.query(params![through, ts, prior.count])?;
+        while let Some(r) = rows.next()? {
+            insert.execute(params![ts, r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?,
+                r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(9)?, r.get::<_, f64>(5)?,
+                r.get::<_, i64>(6)?, r.get::<_, i64>(10)?, r.get::<_, i64>(7)?])?;
+        }
     }
     Ok(())
 }
@@ -840,7 +1094,7 @@ impl TelemetryDb {
         // NULL coverage identifies pre-interval rows. Do not rewrite old hour
         // averages as measured energy, component readings, or observed peaks.
         let tx = self.conn.unchecked_transaction()?;
-        for table in ["system_hot", "system_minute", "system_hour", "system_daily"] {
+        for table in ["system_hot", "system_minute", "app_minute", "system_hour", "system_daily"] {
             let columns: HashSet<String> = tx.prepare("SELECT name FROM pragma_table_info(?1)")?
                 .query_map([table], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -852,6 +1106,10 @@ impl TelemetryDb {
                 }
                 Ok(())
             };
+            if table == "app_minute" {
+                add("sample_count INTEGER")?;
+                continue;
+            }
             if table != "system_daily" {
                 for column in ["cpu_temp_c REAL", "gpu_temp_c REAL", "fan_rpm_max REAL"] {
                     add(column)?;
@@ -877,6 +1135,22 @@ impl TelemetryDb {
             if table != "system_daily" {
                 add("pagefile_available INTEGER")?;
                 add("disk_secs REAL")?;
+                add("legacy_active_secs REAL")?;
+            }
+            if table == "system_minute" && !columns.contains("through_ts") {
+                add("through_ts INTEGER")?;
+                // The pre-upgrade hot tier may already contain an interrupted
+                // tail. Only mark the first N matching endpoints as settled.
+                tx.execute_batch(
+                    "WITH endpoints AS (
+                         SELECT m.ts AS minute, s.ts, m.sample_count,
+                                ROW_NUMBER() OVER (PARTITION BY m.ts ORDER BY s.ts) AS n
+                         FROM system_hot s JOIN system_minute m ON m.ts=(s.ts/60)*60
+                         WHERE (s.dt_secs IS NULL)=(m.measured_secs IS NULL)
+                     ) UPDATE system_minute SET through_ts=e.last_ts FROM (
+                         SELECT minute,MAX(ts) AS last_ts FROM endpoints WHERE n<=sample_count GROUP BY minute
+                     ) e WHERE system_minute.ts=e.minute;",
+                )?;
             }
             if table == "system_hour" {
                 add("day_parts TEXT")?;
@@ -892,6 +1166,9 @@ impl TelemetryDb {
                 )?;
             }
         }
+        // Settle the previous collector before the new accumulator starts,
+        // including the still-open minute of an unclean shutdown.
+        recover_hot_minutes(&tx, i64::MAX)?;
         tx.commit()?;
         self.migrate_recorder()?;
         self.migrate_profiles()?;
@@ -1006,8 +1283,8 @@ impl TelemetryDb {
             resolved_ids.push((id, *g));
         }
 
-        tx.execute(
-            "INSERT OR REPLACE INTO system_hot (
+        let written = tx.execute(
+            "INSERT INTO system_hot (
                 ts, cpu_total, cpu_user, cpu_system,
                 mem_used, mem_app, mem_wired, mem_compressed, mem_cached, mem_physical,
                 swap_used, mem_pressure, gpu_pct, gpu_mem,
@@ -1020,7 +1297,7 @@ impl TelemetryDb {
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24,
                 ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34
-            )",
+            ) ON CONFLICT(ts) DO NOTHING",
             params![
                 host.ts,
                 host.cpu_total,
@@ -1058,6 +1335,10 @@ impl TelemetryDb {
                 host.pagefile_available
             ],
         )?;
+        if written == 0 {
+            self.last_hot_ts = Some(host.ts);
+            return Ok(());
+        }
 
         {
             let mut stmt = tx.prepare_cached(
@@ -1103,86 +1384,7 @@ impl TelemetryDb {
             resolved.push((id, a));
         }
 
-        tx.execute(
-            "INSERT OR REPLACE INTO system_minute (
-                ts, cpu_avg, cpu_user, cpu_system, cpu_peak,
-                mem_used, mem_app, mem_wired, mem_compressed, mem_cached, mem_physical,
-                swap_used, mem_pressure_max, gpu_pct,
-                disk_read_bps, disk_write_bps, net_in_bps, net_out_bps,
-                power_watts, battery_pct, thermal_max, load_1m, sample_count,
-                cpu_temp_c, gpu_temp_c, fan_rpm_max
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-                ?24, ?25, ?26
-            )",
-            params![
-                sys.ts,
-                sys.cpu_avg,
-                sys.cpu_user,
-                sys.cpu_system,
-                sys.cpu_peak,
-                sys.mem_used as i64,
-                sys.mem_app as i64,
-                sys.mem_wired as i64,
-                sys.mem_compressed as i64,
-                sys.mem_cached as i64,
-                sys.mem_physical as i64,
-                sys.swap_used as i64,
-                sys.mem_pressure_max,
-                sys.gpu_pct,
-                sys.disk_read_bps,
-                sys.disk_write_bps,
-                sys.net_in_bps,
-                sys.net_out_bps,
-                sys.power_watts,
-                sys.battery_pct,
-                sys.thermal_max,
-                sys.load_1m,
-                sys.sample_count as i64,
-                sys.cpu_temp_c,
-                sys.gpu_temp_c,
-                sys.fan_rpm_max
-            ],
-        )?;
-
-        // A restart can produce two partial flushes for the same minute. The
-        // retained hot rows then contain more samples than this process saw.
-        let hot_count: u32 = tx.query_row(
-            "SELECT count(*) FROM system_hot WHERE ts>=?1 AND ts<?1+60 AND dt_secs IS NOT NULL",
-            [sys.ts], |r| r.get(0),
-        )?;
-        if hot_count > sys.sample_count {
-            let mut hot = hot_minutes(&tx, sys.ts, sys.ts + 60)?;
-            let full = hot.remove(&sys.ts).context("missing retained partial minute")?;
-            store_usage(&tx, "system_minute", sys.ts, &full.usage)?;
-            tx.execute("UPDATE system_minute SET sample_count=?2 WHERE ts=?1", params![sys.ts, full.count])?;
-        } else {
-            store_energy(&tx, "system_minute", sys.ts, &sys.energy, sys.disk_secs)?;
-        }
-
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO app_minute (
-                    ts, app_id, cpu_avg, cpu_peak, mem_avg, mem_peak, mem_end,
-                    wakeups_avg, disk_bytes, proc_count
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for (app_id, a) in resolved {
-                stmt.execute(params![
-                    sys.ts,
-                    app_id,
-                    a.cpu_avg,
-                    a.cpu_peak,
-                    a.mem_avg as i64,
-                    a.mem_peak as i64,
-                    a.mem_end as i64,
-                    a.wakeups_avg,
-                    a.disk_bytes as i64,
-                    a.proc_count as i64
-                ])?;
-            }
-        }
+        persist_minute(&tx, sys.ts, Some(sys), &resolved)?;
         tx.commit()?;
         self.app_id_cache.extend(pending_cache);
         Ok(())
@@ -1523,16 +1725,20 @@ impl TelemetryDb {
         let span = (to_ts - from_ts).max(1);
         let bucket = (span / max_points.max(20)).max(min_bucket);
 
+        let columns = self.conn.prepare(&format!("SELECT * FROM {table} LIMIT 0"))?;
         let (cpu, pressure, thermal, disk) = match table {
             "system_hot" => ("cpu_total", "mem_pressure", "thermal", "physical_disk_available"),
             "system_minute" | "system_hour" => (
                 "cpu_avg", "mem_pressure_max", "thermal_max",
-                "CASE WHEN COALESCE(estimated_secs, 0) = 0 THEN disk_secs > 0 END",
+                if columns.column_index("legacy_active_secs").is_ok() {
+                    "CASE WHEN COALESCE(legacy_active_secs, estimated_secs) = 0 THEN disk_secs > 0 END"
+                } else {
+                    "CASE WHEN estimated_secs = 0 THEN disk_secs > 0 END"
+                },
             ),
             _ => unreachable!("unknown timeline tier"),
         };
-        let flags = if self.conn.prepare(&format!("SELECT * FROM {table} LIMIT 0"))?
-            .column_index("pagefile_available").is_ok() {
+        let flags = if columns.column_index("pagefile_available").is_ok() {
             // Never combine an old Windows counter and a physical one in a chart point.
             format!("CASE WHEN COUNT(pagefile_available)=COUNT(*) THEN MIN(pagefile_available) END,
                      CASE WHEN COUNT({disk})=COUNT(*) THEN MIN({disk}) END")
@@ -1880,6 +2086,9 @@ impl TelemetryDb {
         Ok(ledger)
     }
 }
+
+#[cfg(test)]
+mod minute_tests;
 
 #[cfg(test)]
 mod energy_tests {

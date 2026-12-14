@@ -175,7 +175,7 @@ struct OskoEntry {
         )
         store.recentIncidents24h = [inc]
         store.timelineIncidents = [inc]
-        store.brushedRange = (now - 24 * 60)...(now - 16 * 60)
+        store.brushedRange = (now - 24 * 60)..<(now - 16 * 60)
 
         if let snap = store.liveSnapshot {
             store.rangeTopApps = snap.groups.prefix(10).enumerated().map { idx, g in

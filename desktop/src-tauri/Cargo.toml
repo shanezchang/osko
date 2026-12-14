@@ -1,6 +1,6 @@
 [package]
 name = "osko-desktop"
-version = "1.7.0"
+version = "1.8.0"
 description = "Osko — Cross-platform hardware vitals, power telemetry, and historical load diagnostics"
 authors = ["Shane Chang"]
 license = "MIT"

@@ -53,6 +53,16 @@ await cp(
 function renderPage(t) {
   const cliEntries = Object.entries(CLI_SAMPLES[t.key]);
   const firstTab = t.hero.tabs[0];
+  const commandStrip = (command) => `<div class="code-strip">
+            <pre tabindex="0"><code>${escapeHtml(command)}</code></pre>
+            <button
+              type="button"
+              class="copy-btn copy-btn--light"
+              data-copy-text="${escapeHtml(command)}"
+              data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
+              data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
+            >${escapeHtml(t.architecture.copyLabel)}</button>
+          </div>`;
   const canonicalUrl = escapeHtml(SITE_ORIGIN + t.path);
   const enUrl = escapeHtml(`${SITE_ORIGIN}/`);
   const zhUrl = escapeHtml(`${SITE_ORIGIN}/zh/`);
@@ -69,7 +79,7 @@ function renderPage(t) {
     description: t.description,
     isAccessibleForFree: true,
     license: LICENSE_URL,
-    downloadUrl: DMG_URL,
+    downloadUrl: [DMG_URL, WIN_SETUP_URL],
     image: `${SITE_ORIGIN}/assets/og-card.png`,
     author: {
       "@type": "Person",
@@ -129,8 +139,8 @@ function renderPage(t) {
       <nav class="masthead-nav" aria-label="${t.key === "zh" ? "主导航" : "Primary"}">
         ${t.nav
           .map(
-            (item, idx) =>
-              `<a href="${escapeHtml(item.href)}"${idx < 2 ? ' class="nav-hide-sm"' : ""}>${escapeHtml(item.label)}</a>`,
+            (item) =>
+              `<a href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>`,
           )
           .join("\n        ")}
         <a href="${escapeHtml(REPO_URL)}" target="_blank" rel="noopener">${escapeHtml(t.githubLabel)}</a>
@@ -154,17 +164,22 @@ function renderPage(t) {
           <span class="signal-dot" aria-hidden="true"></span>
           <span>${escapeHtml(t.hero.proof)}</span>
         </p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="${DMG_URL}" data-primary-cta>${escapeHtml(t.hero.primaryCta)}</a>
-          <a class="btn btn-secondary" href="${WIN_SETUP_URL}">${escapeHtml(t.hero.winCta)}</a>
-          <a class="btn btn-secondary" href="#install">${escapeHtml(t.hero.secondaryCta)}</a>
+        <div class="hero-downloads tabular" role="group" aria-labelledby="download-label">
+          <div class="download-header">
+            <strong id="download-label">${escapeHtml(t.hero.download)}</strong>
+            <a href="#install">${escapeHtml(t.hero.alternatives)}</a>
+          </div>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="${DMG_URL}" data-primary-cta>macOS 26+<small>Apple Silicon · .dmg</small></a>
+            <a class="btn btn-secondary" href="${WIN_SETUP_URL}">Windows 10/11<small>x64 · .exe</small></a>
+          </div>
         </div>
-        <p class="hero-meta tabular">${escapeHtml(t.hero.requirements)}</p>
       </div>
 
       <div class="hero-stage">
         <div class="stage-rail">
-          <div class="module-tabs" role="tablist" aria-label="${t.key === "zh" ? "Osko 视图" : "Osko views"}">
+          <span class="stage-sample-note">${escapeHtml(t.hero.sampleBadge)}</span>
+          <div class="module-tabs" role="tablist" aria-label="${t.key === "zh" ? "macOS 视图" : "macOS views"}">
             ${t.hero.tabs
               .map(
                 (tab, idx) => `<button
@@ -210,20 +225,20 @@ function renderPage(t) {
           </div>
           <div class="stage-caption-row">
             <p class="stage-caption" data-stage-caption>${escapeHtml(firstTab.caption)}</p>
-            <span class="stage-sample-note">${escapeHtml(t.hero.sampleBadge)}</span>
+            <a data-stage-link href="/assets/overview-light.webp" target="_blank" rel="noopener">${escapeHtml(t.hero.original)}</a>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="ledger-section" aria-labelledby="ledger-heading">
+    <section id="windows" class="ledger-section" aria-labelledby="ledger-heading">
       <h2 id="ledger-heading" class="ledger-heading">${escapeHtml(t.ledger.heading)}</h2>
       <div class="ledger-grid">
         ${t.ledger.items
           .map(
             (item) => `<div class="ledger-cell">
-          <p class="ledger-label">${escapeHtml(item.label)}</p>
-          <p class="ledger-value">${escapeHtml(item.value)}</p>
+          <h3 class="ledger-label">${escapeHtml(item.label)}</h3>
+          <code class="ledger-value">${escapeHtml(item.value)}</code>
           <p class="ledger-detail">${escapeHtml(item.detail)}</p>
         </div>`,
           )
@@ -378,7 +393,7 @@ function renderPage(t) {
                 data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
               >${escapeHtml(t.architecture.copyLabel)}</button>
             </div>
-            <pre class="terminal-pre">${escapeHtml(sample.output)}</pre>
+            <pre class="terminal-pre" tabindex="0">${escapeHtml(sample.output)}</pre>
           </div>`,
             )
             .join("\n          ")}
@@ -394,69 +409,50 @@ function renderPage(t) {
       <div class="install-grid">
         <div class="install-col">
           <h3>${escapeHtml(t.install.dmgTitle)}</h3>
-          <p>${escapeHtml(t.install.dmgBody)}</p>
           <div>
             <a class="btn btn-primary" href="${DMG_URL}">${escapeHtml(t.install.dmgButton)}</a>
           </div>
           <div class="install-links">
             <a href="${ZIP_URL}">${escapeHtml(t.install.zipLink)}</a>
-            <span>·</span>
             <a href="${CHECKSUM_URL}">${escapeHtml(t.install.shaLink)}</a>
           </div>
-          <div class="gatekeeper-note">
+          <p>${escapeHtml(t.install.dmgBody)}</p>
+          <div class="install-note">
             <strong>${escapeHtml(t.install.gatekeeperTitle)}</strong>
             <p>${escapeHtml(t.install.gatekeeperBody)}</p>
-            <div class="code-strip">
-              <pre><code>${escapeHtml(GATEKEEPER_COMMAND)}</code></pre>
-              <button
-                type="button"
-                class="copy-btn copy-btn--light"
-                data-copy-text="${escapeHtml(GATEKEEPER_COMMAND)}"
-                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-              >${escapeHtml(t.architecture.copyLabel)}</button>
-            </div>
+            ${commandStrip(GATEKEEPER_COMMAND)}
           </div>
         </div>
 
         <div class="install-col">
           <h3>${escapeHtml(t.install.winTitle)}</h3>
-          <p>${escapeHtml(t.install.winBody)}</p>
           <div>
             <a class="btn btn-primary" href="${WIN_SETUP_URL}">${escapeHtml(t.install.winButton)}</a>
           </div>
           <div class="install-links">
             <a href="${WIN_ZIP_URL}">${escapeHtml(t.install.winZipLink)}</a>
-            <span>·</span>
             <a href="${CHECKSUM_URL}">${escapeHtml(t.install.shaLink)}</a>
           </div>
-          <div class="gatekeeper-note">
-            <strong>${escapeHtml(t.install.sourceTitle)}</strong>
-            <p>${escapeHtml(t.install.sourceBody)}</p>
-            <div class="code-strip">
-              <pre><code>${escapeHtml(SOURCE_COMMAND)}</code></pre>
-              <button
-                type="button"
-                class="copy-btn copy-btn--light"
-                data-copy-text="${escapeHtml(SOURCE_COMMAND)}"
-                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-              >${escapeHtml(t.architecture.copyLabel)}</button>
-            </div>
-            <div class="code-strip">
-              <pre><code>${escapeHtml(WIN_SOURCE_COMMAND)}</code></pre>
-              <button
-                type="button"
-                class="copy-btn copy-btn--light"
-                data-copy-text="${escapeHtml(WIN_SOURCE_COMMAND)}"
-                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-              >${escapeHtml(t.architecture.copyLabel)}</button>
-            </div>
+          <p>${escapeHtml(t.install.winBody)}</p>
+          <div class="install-note">
+            <strong>${escapeHtml(t.install.portableTitle)}</strong>
+            <p>${escapeHtml(t.install.portableBody)}</p>
           </div>
-          <p class="uninstall-note">${escapeHtml(t.install.uninstallNote)}</p>
         </div>
       </div>
+
+      <h3 class="source-title">${escapeHtml(t.install.sourceTitle)}</h3>
+      <div class="install-grid">
+        <div class="install-col">
+          <strong>${escapeHtml(t.install.macSource)}</strong>
+          ${commandStrip(SOURCE_COMMAND)}
+        </div>
+        <div class="install-col">
+          <strong>${escapeHtml(t.install.winSource)}</strong>
+          ${commandStrip(WIN_SOURCE_COMMAND)}
+        </div>
+      </div>
+      <p class="uninstall-note">${escapeHtml(t.install.uninstallNote)}</p>
     </section>
   </main>
 

@@ -234,10 +234,11 @@ public enum ProcessActions {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    public static func copyToPasteboard(_ text: String) {
+    @discardableResult
+    public static func copyToPasteboard(_ text: String, localOnly: Bool = false) -> Bool {
         let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
+        pb.prepareForNewContents(with: localOnly ? .currentHostOnly : [])
+        return pb.setString(text, forType: .string)
     }
 
     public static func diagnosticReport(for group: AppGroupDTO, cmdlines: [Int32: String]) -> String {

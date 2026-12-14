@@ -45,6 +45,93 @@ pub struct Replay {
     pub baseline_cpu: Option<f64>,
     /// The sample at the cursor is archived, not just somewhere in the context window.
     pub saved: bool,
+    pub brief: ReplayBrief,
+}
+
+/// Allowlisted local evidence. CPU fields here are percentages of the whole host.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplayBrief {
+    pub schema: &'static str,
+    /// Requested Unix second, not a local wall-clock string.
+    pub ts: i64,
+    /// Last covered tick at or before `ts`, or start of the containing aggregate bucket.
+    pub sample_ts: Option<i64>,
+    pub resolution_secs: i64,
+    pub saved: bool,
+    pub host_cpu_pct: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub gpu_pct: Option<f64>,
+    pub power_watts: Option<f64>,
+    pub before_cpu: Option<f64>,
+    pub after_cpu: Option<f64>,
+    pub baseline_cpu: Option<f64>,
+    /// Inclusive Unix seconds searched, not a guarantee of continuous coverage.
+    pub apps_from_ts: Option<i64>,
+    pub apps_to_ts: Option<i64>,
+    pub apps: Vec<ReplayBriefApp>,
+}
+
+impl Default for ReplayBrief {
+    fn default() -> Self {
+        Self {
+            schema: "osko.replay.v1",
+            ts: 0,
+            sample_ts: None,
+            resolution_secs: 0,
+            saved: false,
+            host_cpu_pct: None,
+            memory_bytes: None,
+            gpu_pct: None,
+            power_watts: None,
+            before_cpu: None,
+            after_cpu: None,
+            baseline_cpu: None,
+            apps_from_ts: None,
+            apps_to_ts: None,
+            apps: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplayBriefApp {
+    pub name: String,
+    /// 100% means one CPU core. Concurrent use is not proof of causation.
+    pub cpu_avg: f64,
+    pub mem_peak: u64,
+}
+
+impl ReplayBriefApp {
+    // The point and interval exports must apply exactly the same allowlist,
+    // including when a historical app label resembles a PID or a command line.
+    pub(super) fn from_reading(name: &str, cpu_avg: f64, mem_peak: u64) -> Option<Self> {
+        let name = name.trim();
+        if !cpu_avg.is_finite()
+            || name.chars().nth(96).is_some()
+            || !name.chars().any(char::is_alphabetic)
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || " ._+-()".contains(c))
+            || name.split(' ').any(|w| w.starts_with('-') && w != "-")
+            || name
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| w.eq_ignore_ascii_case("pid"))
+        {
+            return None;
+        }
+        Some(Self {
+            name: name.to_owned(),
+            cpu_avg,
+            mem_peak,
+        })
+    }
+}
+
+fn brief_apps(apps: &[RangeAppSummary]) -> Vec<ReplayBriefApp> {
+    apps.iter()
+        .filter_map(|app| ReplayBriefApp::from_reading(&app.name, app.cpu_avg, app.mem_peak))
+        .take(5)
+        .collect()
 }
 
 // Explicit projection keeps upgrades of the rolling schema (including ALTER TABLE
@@ -299,20 +386,29 @@ impl TelemetryDb {
             ts,
             ..Replay::default()
         };
+        replay.brief.ts = ts;
         let archived = self.has_recorder()?;
         let mut pivot = ts;
         if let Some((points, saved)) = self.hot_context(ts, archived)? {
             replay.resolution_secs = hot_interval(&points, ts);
             replay.points = points;
             replay.saved = saved;
-            // App sampling is deliberately sparser than host sampling. Use a
-            // short interval around the cursor, not the entire before/after window.
-            let (from, to) = (ts.saturating_sub(30), ts.saturating_add(30));
-            replay.apps = if archived {
-                self.hot_apps(from, to)?
-            } else {
-                self.query_range_top_apps_tier("app_hot", from, to, TOP_APPS)?
+            // Keep the full replay's ±30s window for sparsely sampled apps, but
+            // don't let a later launch or spike change the brief's app evidence.
+            let from = ts.saturating_sub(30);
+            let apps_until = |to| {
+                if archived {
+                    self.hot_apps(from, to)
+                } else {
+                    self.query_range_top_apps_tier("app_hot", from, to, TOP_APPS)
+                }
             };
+            replay.apps = apps_until(ts.saturating_add(30))?;
+            replay.brief.apps_from_ts = Some(from);
+            replay.brief.apps_to_ts = Some(ts);
+            if !replay.apps.is_empty() {
+                replay.brief.apps = brief_apps(&apps_until(ts)?);
+            }
         } else {
             // A short range in old history can still require an hour bucket. Probe
             // the actual containing bucket, not the span or presence of neighbours.
@@ -356,15 +452,31 @@ impl TelemetryDb {
                     replay.resolution_secs = step;
                     replay.points = context;
                     replay.apps = self.query_range_top_apps_tier(apps, bucket, bucket, TOP_APPS)?;
+                    replay.brief.apps_from_ts = Some(bucket);
+                    replay.brief.apps_to_ts = Some(bucket.saturating_add(step - 1));
+                    replay.brief.apps = brief_apps(&replay.apps);
                     break;
                 }
             }
         }
-        if !replay.points.is_empty() {
+        // The ordered context is only populated after confirming a recent hot
+        // tick or the exact containing bucket (including the hour's minute mask).
+        if let Some(point) = replay.points.iter().rfind(|p| p.ts <= pivot) {
             // The bucket containing the cursor belongs to neither comparison side.
             replay.before_cpu = mean_cpu(replay.points.iter().filter(|p| p.ts < pivot));
             replay.after_cpu = mean_cpu(replay.points.iter().filter(|p| p.ts > pivot));
             replay.baseline_cpu = self.prior_week_cpu(ts)?;
+            let brief = &mut replay.brief;
+            brief.sample_ts = Some(point.ts);
+            brief.resolution_secs = replay.resolution_secs;
+            brief.saved = replay.saved;
+            brief.host_cpu_pct = Some(point.cpu_total);
+            brief.memory_bytes = Some(point.mem_used);
+            brief.gpu_pct = point.gpu_pct;
+            brief.power_watts = point.power_watts;
+            brief.before_cpu = replay.before_cpu;
+            brief.after_cpu = replay.after_cpu;
+            brief.baseline_cpu = replay.baseline_cpu;
         }
         tx.commit()?;
         Ok(replay)
@@ -659,6 +771,112 @@ mod tests {
     }
 
     #[test]
+    fn brief_uses_covered_tick_and_never_borrows_later_app_samples() -> Result<()> {
+        use crate::tests::{sample_group, sample_host};
+        let mut db = database()?;
+        let mut editor = sample_group("app:/private/key", "Editor", 145.0, 400);
+        editor.bundle_path = Some("/private/bundle".into());
+        // Exactly 30 seconds before the target T + 4, still inside the app window.
+        db.write_hot(&sample_host(T - 26, 20.0, 0, 1), &[&editor])?;
+        let mut zero = sample_host(T, 0.0, 0, 1);
+        zero.mem_used = 0;
+        zero.gpu_pct = Some(0.0);
+        zero.power_watts = Some(0.0);
+        db.write_hot(&zero, &[])?;
+        db.mark_recent(T, "private note")?;
+        editor.cpu_30s = 755.0;
+        editor.mem_bytes = 900;
+        let later = sample_group("later", "Later", 500.0, 600);
+        db.write_hot(&sample_host(T + 5, 80.0, 0, 1), &[&editor, &later])?;
+
+        let replay = db.replay_at(T + 4)?;
+        let full = serde_json::to_value(&replay)?;
+        assert_eq!(replay.apps.len(), 2);
+        assert_eq!(replay.apps[0].name, "Later");
+        assert_eq!(replay.apps[1].cpu_avg, 450.0);
+        assert_eq!(full["apps"][1]["bundle_path"], "/private/bundle");
+        assert_eq!(full["brief"], serde_json::to_value(&replay.brief)?);
+        assert_eq!(
+            full["brief"],
+            serde_json::json!({
+                "schema": "osko.replay.v1", "ts": T + 4, "sample_ts": T,
+                "resolution_secs": 5, "saved": true, "host_cpu_pct": 0.0,
+                "memory_bytes": 0, "gpu_pct": 0.0, "power_watts": 0.0,
+                "before_cpu": 10.0, "after_cpu": 80.0, "baseline_cpu": null,
+                "apps_from_ts": T - 26, "apps_to_ts": T + 4,
+                "apps": [{"name": "Editor", "cpu_avg": 145.0, "mem_peak": 400}]
+            })
+        );
+        let empty = db.replay_at(T - 6)?.brief;
+        assert_eq!(empty.ts, T - 6);
+        assert_eq!(empty.resolution_secs, 0);
+        assert_eq!(empty.sample_ts, None);
+        assert_eq!(empty.host_cpu_pct, None);
+        assert_eq!(empty.memory_bytes, None);
+        assert_eq!(empty.apps_from_ts, None);
+        assert_eq!(empty.apps_to_ts, None);
+        assert!(empty.apps.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn brief_rejects_identifiers_and_nonfinite_cpu() {
+        for label in [
+            "12345",
+            "PID 1382",
+            "helper (pid 902)",
+            "C:\\Users\\private",
+            "--secret",
+        ] {
+            assert!(ReplayBriefApp::from_reading(label, 0.0, 0).is_none());
+        }
+        assert!(ReplayBriefApp::from_reading("Editor", f64::NAN, 0).is_none());
+        assert!(ReplayBriefApp::from_reading("Editor", 0.0, 0).is_some());
+    }
+
+    #[test]
+    fn brief_filters_unsafe_names_before_limiting_to_five_apps() -> Result<()> {
+        let mut db = database()?;
+        let names = [
+            r"C:\Users\private\app.exe",
+            "/Users/private/app",
+            "app:private",
+            "worker --secret",
+            "line\nbreak",
+            &"X".repeat(97),
+            "应用 A - Beta",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+        ];
+        let groups: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                crate::tests::sample_group(&format!("key:{i}"), name, 100.0 - i as f64, 10)
+            })
+            .collect();
+        db.write_hot(
+            &crate::tests::sample_host(T, 30.0, 0, 1),
+            &groups.iter().collect::<Vec<_>>(),
+        )?;
+        let replay = db.replay_at(T)?;
+        assert_eq!(replay.apps.len(), names.len());
+        assert_eq!(
+            replay
+                .brief
+                .apps
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["应用 A - Beta", "B", "C", "D", "E"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn replay_distinguishes_missing_counters_from_measured_zero() -> Result<()> {
         let mut db = database()?;
         let mut sample = crate::tests::sample_host(T, 12.0, 0, 1);
@@ -769,12 +987,25 @@ mod tests {
         assert_eq!(minute.before_cpu, Some(40.0));
         assert_eq!(minute.after_cpu, Some(90.0));
         assert_eq!(minute.baseline_cpu, Some(80.0 / 3.0));
+        assert_eq!(minute.brief.sample_ts, Some(T + 60));
+        assert_eq!(minute.brief.host_cpu_pct, Some(60.0));
+        assert_eq!(minute.brief.apps_from_ts, Some(T + 60));
+        assert_eq!(minute.brief.apps_to_ts, Some(T + 119));
+        assert_eq!(minute.brief.apps[0].cpu_avg, 135.0);
         db.prune(T + 10 * 86_400)?;
         // Minute 59 was never recorded. Minute 1 must still be available
         // from the coarser archive after its minute record expires.
-        assert_eq!(db.replay_at(T + 3599)?.resolution_secs, 0);
+        let gap = db.replay_at(T + 3599)?;
+        assert_eq!(gap.resolution_secs, 0);
+        assert_eq!(gap.brief.sample_ts, None);
+        assert!(gap.brief.apps.is_empty());
         let hourly = db.replay_at(T + 81)?;
         assert_eq!(hourly.resolution_secs, 3600);
+        assert_eq!(hourly.brief.sample_ts, Some(T));
+        assert_eq!(hourly.brief.apps_from_ts, Some(T));
+        assert_eq!(hourly.brief.apps_to_ts, Some(T + 3599));
+        assert_eq!(hourly.brief.apps[0].mem_peak, 12);
+        assert_eq!(hourly.brief.baseline_cpu, Some(20.0));
         assert_eq!(hourly.apps[0].cpu_peak, 180.0);
         assert_eq!(hourly.before_cpu, Some(20.0));
         assert_eq!(hourly.after_cpu, Some(95.0));
@@ -829,6 +1060,10 @@ mod tests {
         let replay = db.replay_at(T)?;
         assert!(!replay.saved);
         assert_eq!(replay.points[0].cpu_total, 52.0);
+        assert_eq!(replay.brief.host_cpu_pct, Some(52.0));
+        assert_eq!(replay.brief.gpu_pct, None);
+        assert_eq!(replay.brief.power_watts, None);
+        assert_eq!(replay.brief.apps_to_ts, Some(T));
         Ok(())
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DaemonStatusView: View {
     @Bindable var store: WorkbenchStore
+    @State private var checkingRecorder = false
     @Environment(\.colorScheme) private var scheme
     @AppStorage("osko.showMenuBarExtra") private var showMenuBarExtra: Bool = true
     @AppStorage("osko.menuBarMode") private var menuBarModeRaw: String = MenuBarDisplayMode.compact.rawValue
@@ -97,6 +98,11 @@ struct DaemonStatusView: View {
                         .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button(L("Check Recorder…", "采集自检…")) { checkingRecorder = true }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .help(L("Check the local recorder and history without changing them", "只读检查本机采集服务和历史记录"))
+                        .sheet(isPresented: $checkingRecorder) { DiagnosticSheet(request: .doctor) }
                 }
 
                 Divider()

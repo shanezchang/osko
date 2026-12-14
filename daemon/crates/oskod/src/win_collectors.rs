@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{
-    CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate,
-    RefreshKind, System, UpdateKind,
+    CpuRefreshKind, DiskRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind,
+    ProcessesToUpdate, RefreshKind, System, UpdateKind,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -774,7 +774,7 @@ pub struct CollectorEngine {
 
     prev_wall: Option<Instant>,
     prev_process_io: HashMap<(Pid, u64), ProcessIo>,
-    cpu_window: HashMap<String, VecDeque<(Instant, f64)>>,
+    grouping: Grouping,
 
     last_port_scan: Option<Instant>,
     listening_ports: HashMap<i32, Vec<u16>>,
@@ -782,13 +782,12 @@ pub struct CollectorEngine {
 
 impl CollectorEngine {
     pub fn new() -> Self {
-        let mut sys = System::new_with_specifics(
+        let sys = System::new_with_specifics(
             RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::everything())
+                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
                 .with_memory(MemoryRefreshKind::nothing().with_ram()),
         );
-        sys.refresh_cpu_all();
-        let disks = Disks::new_with_refreshed_list();
+        let disks = Disks::new();
         let networks = Networks::new_with_refreshed_list();
         let pdh = PdhSensors::open();
         let nvml = NvmlReader::init();
@@ -804,7 +803,7 @@ impl CollectorEngine {
             self_pid: std::process::id() as i32,
             prev_wall: None,
             prev_process_io: HashMap::new(),
-            cpu_window: HashMap::new(),
+            grouping: Grouping::default(),
             last_port_scan: None,
             listening_ports: HashMap::new(),
         }
@@ -827,7 +826,9 @@ impl CollectorEngine {
         self.sys.refresh_cpu_usage();
         self.sys
             .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-        self.disks.refresh(true);
+        // Physical rates come from PDH; sysinfo only supplies volume capacity.
+        self.disks
+            .refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
         self.networks.refresh(true);
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -965,9 +966,7 @@ impl CollectorEngine {
         let mut self_cpu_pct = 0.0;
         let mut self_mem_bytes = 0u64;
         let mut total_processes = 0u32;
-        let mut raw_items: Vec<(ProcessItem, String, String, Option<String>, String)> = Vec::new();
-
-        for (pid, proc_info) in self.sys.processes() {
+        let items = self.sys.processes().iter().map(|(pid, proc_info)| {
             let pid_i32 = pid.as_u32() as i32;
             total_processes += 1;
 
@@ -1014,10 +1013,7 @@ impl CollectorEngine {
                 .cloned()
                 .unwrap_or_default();
 
-            let (group_key, group_name, bundle_path, category) =
-                classify_windows_process(&name, path.as_deref());
-
-            let item = ProcessItem {
+            ProcessItem {
                 pid: pid_i32,
                 ppid,
                 uid: 0,
@@ -1034,15 +1030,12 @@ impl CollectorEngine {
                 source: "native".into(),
                 attribution: "exe".into(),
                 listening_ports: ports,
-            };
-            raw_items.push((item, group_key, group_name, bundle_path, category));
-        }
-
+            }
+        });
+        let (groups, dev_services) = self.grouping.build(items, sample_start);
         self.prev_process_io = process_io;
         let physical_disk_available = Some(pdh_sample.disk.is_some());
         let disk = pdh_sample.disk.unwrap_or_default();
-
-        let (groups, dev_services) = self.build_groups_and_dev_services(raw_items, sample_start);
 
         let host = HostTelemetry {
             ts: now_unix,
@@ -1225,12 +1218,27 @@ impl CollectorEngine {
             vpn_active,
         )
     }
+}
 
-    fn build_groups_and_dev_services(
+struct Classification {
+    seen: Instant,
+    process_name: String,
+    group: (String, String, Option<String>, String),
+}
+
+#[derive(Default)]
+struct Grouping {
+    classes: HashMap<String, Classification>,
+    cpu_window: HashMap<String, VecDeque<(Instant, f64)>>,
+}
+
+impl Grouping {
+    fn build(
         &mut self,
-        items: Vec<(ProcessItem, String, String, Option<String>, String)>,
+        items: impl Iterator<Item = ProcessItem>,
         now: Instant,
     ) -> (Vec<AppGroup>, Vec<DevService>) {
+        #[derive(Default)]
         struct GroupBuilder {
             name: String,
             bundle_path: Option<String>,
@@ -1243,10 +1251,29 @@ impl CollectorEngine {
             processes: Vec<ProcessItem>,
         }
 
-        let mut map: HashMap<String, GroupBuilder> = HashMap::new();
+        let mut map: HashMap<String, GroupBuilder> = HashMap::with_capacity(self.cpu_window.len());
         let mut dev_services: Vec<DevService> = Vec::new();
 
-        for (item, key, name, bundle_path, category) in items {
+        for item in items {
+            // Only classification is static. Recheck the actual name/path (not
+            // just PID), and always evaluate ports, cwd and rates on this tick.
+            let source = item.path.as_deref().unwrap_or(&item.name);
+            let class = if let Some(c) = self.classes.get_mut(source).filter(|c| {
+                c.process_name == item.name && c.group.2.is_some() == item.path.is_some()
+            }) {
+                c.seen = now;
+                c
+            } else {
+                self.classes
+                    .entry(source.to_owned())
+                    .insert_entry(Classification {
+                        seen: now,
+                        process_name: item.name.clone(),
+                        group: classify_windows_process(&item.name, item.path.as_deref()),
+                    })
+                    .into_mut()
+            };
+            let (key, name, bundle_path, category) = &class.group;
             if let Some(runtime) = classify_dev_runtime(&item) {
                 dev_services.push(DevService {
                     pid: item.pid,
@@ -1264,17 +1291,17 @@ impl CollectorEngine {
                 });
             }
 
-            let entry = map.entry(key).or_insert_with(|| GroupBuilder {
-                name,
-                bundle_path,
-                category,
-                cpu_instant: 0.0,
-                mem_bytes: 0,
-                disk_read_bps: 0.0,
-                disk_write_bps: 0.0,
-                ports: BTreeSet::new(),
-                processes: Vec::new(),
-            });
+            let entry = if let Some(group) = map.get_mut(key) {
+                group
+            } else {
+                map.entry(key.clone()).or_insert_with(|| GroupBuilder {
+                    name: name.clone(),
+                    bundle_path: bundle_path.clone(),
+                    category: category.clone(),
+                    processes: Vec::with_capacity(1),
+                    ..Default::default()
+                })
+            };
 
             entry.cpu_instant += item.cpu_pct.unwrap_or(0.0);
             entry.mem_bytes = entry.mem_bytes.saturating_add(item.mem_bytes.unwrap_or(0));
@@ -1286,12 +1313,15 @@ impl CollectorEngine {
             entry.processes.push(item);
         }
 
+        self.classes.retain(|_, c| c.seen == now);
+        self.cpu_window.retain(|key, _| map.contains_key(key));
         let mut groups: Vec<AppGroup> = Vec::with_capacity(map.len());
-        let mut live_keys = BTreeSet::new();
-
         for (key, mut gb) in map {
-            live_keys.insert(key.clone());
-            let q = self.cpu_window.entry(key.clone()).or_default();
+            let q = if let Some(q) = self.cpu_window.get_mut(&key) {
+                q
+            } else {
+                self.cpu_window.entry(key.clone()).or_default()
+            };
             q.push_back((now, gb.cpu_instant));
             while let Some((ts, _)) = q.front() {
                 if now.duration_since(*ts).as_secs() > 30 {
@@ -1341,8 +1371,6 @@ impl CollectorEngine {
                 processes: gb.processes,
             });
         }
-
-        self.cpu_window.retain(|k, _| live_keys.contains(k));
 
         groups.sort_by(|a, b| {
             b.cpu_30s
@@ -1668,6 +1696,37 @@ mod tests {
                 "OpenAI.Codex".into()
             ))
         );
+    }
+
+    #[test]
+    fn grouping_caches_only_live_classification_not_ports_or_rates() {
+        let mut grouping = Grouping::default();
+        let mut item: ProcessItem = serde_json::from_value(serde_json::json!({
+            "pid": 1, "ppid": 0, "uid": 0, "started_us": 1, "name": "test.exe",
+            "path": "D:\\App\\First\\test.exe", "cpu_pct": 10, "mem_is_rss": true,
+            "source": "native", "attribution": "exe", "listening_ports": []
+        }))
+        .unwrap();
+        let start = Instant::now();
+        let mut sample = |p: &ProcessItem, s| {
+            grouping.build(
+                std::iter::once(p.clone()),
+                start + std::time::Duration::from_secs(s),
+            )
+        };
+        let (first, services) = sample(&item, 0);
+        assert!(services.is_empty());
+        item.listening_ports.push(8000);
+        item.cpu_pct = Some(30.0);
+        let (next, services) = sample(&item, 5);
+        assert_eq!(next[0].key, first[0].key);
+        assert_eq!(next[0].cpu_30s, 20.0);
+        assert_eq!(services[0].ports, [8000]);
+        item.path = Some(r"D:\App\Second\test.exe".into());
+        let (changed, _) = sample(&item, 10);
+        assert_eq!(changed[0].name, "Second");
+        assert_eq!(changed[0].cpu_30s, 30.0);
+        assert_eq!((grouping.classes.len(), grouping.cpu_window.len()), (1, 1));
     }
 
     #[test]

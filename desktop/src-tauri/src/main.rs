@@ -2,6 +2,8 @@
 
 mod events;
 
+use osko_core::db::diagnostics::Diagnosis;
+use osko_core::db::doctor::Doctor;
 use osko_core::db::profiles::Profile;
 use osko_core::db::recorder::{Episode, Replay};
 use osko_core::db::TelemetryDb;
@@ -68,7 +70,7 @@ where
 {
     tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| format!("worker task failed: {e}"))?
+        .map_err(|_| "Background task failed".to_string())?
 }
 
 #[tauri::command]
@@ -81,22 +83,23 @@ async fn get_live_snapshot() -> Result<LiveSnapshot, String> {
     .await
 }
 
+// SQLite and worker errors may contain local paths or SQL. Do not expose these to the webview.
+fn history_error(_: anyhow::Error) -> String {
+    "Unable to read local history".into()
+}
+
 #[tauri::command]
 async fn get_timeline(hours: f64, max_points: Option<i64>) -> Result<TimelineBundle, String> {
     run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| format!("DB open failed: {e}"))?;
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(history_error)?;
         let to_ts = now_unix_ts();
         let span_secs = ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
         let from_ts = to_ts - span_secs;
         let points = db
             .query_timeline(from_ts, to_ts, max_points.unwrap_or(240).clamp(30, 600))
-            .map_err(|e| e.to_string())?;
-        let totals = db
-            .query_window_totals(from_ts, to_ts)
-            .map_err(|e| e.to_string())?;
-        let top_apps = db
-            .query_range_top_apps(from_ts, to_ts, 12)
-            .map_err(|e| e.to_string())?;
+            .map_err(history_error)?;
+        let totals = db.query_window_totals(from_ts, to_ts).map_err(history_error)?;
+        let top_apps = db.query_range_top_apps(from_ts, to_ts, 12).map_err(history_error)?;
         Ok(TimelineBundle {
             points,
             totals,
@@ -108,16 +111,49 @@ async fn get_timeline(hours: f64, max_points: Option<i64>) -> Result<TimelineBun
     .await
 }
 
+#[derive(Debug, Serialize)]
+struct WindowSummary {
+    apps: Vec<RangeAppSummary>,
+    totals: WindowTotals,
+    from_ts: i64,
+    to_ts: i64,
+}
+
+fn validate_window(from_ts: i64, to_ts: i64) -> Result<(), String> {
+    osko_core::db::diagnostics::validate_range(from_ts, to_ts).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
-async fn get_window_apps(
+async fn diagnose(from_ts: i64, to_ts: i64) -> Result<Diagnosis, String> {
+    validate_window(from_ts, to_ts)?;
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(history_error)?;
+        db.diagnose(from_ts, to_ts).map_err(history_error)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn doctor() -> Result<Doctor, String> {
+    run_blocking(|| Ok(osko_core::db::doctor::doctor())).await
+}
+
+#[tauri::command]
+async fn get_window_summary(
     from_ts: i64,
     to_ts: i64,
     limit: Option<i64>,
-) -> Result<Vec<RangeAppSummary>, String> {
+) -> Result<WindowSummary, String> {
+    validate_window(from_ts, to_ts)?;
     run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-        db.query_range_top_apps(from_ts, to_ts, limit.unwrap_or(15).clamp(1, 50))
-            .map_err(|e| e.to_string())
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(history_error)?;
+        let totals = db.query_window_totals(from_ts, to_ts).map_err(history_error)?;
+        // The brush spans [from_ts, to_ts). Totals need the ending boundary,
+        // whereas the app tables use inclusive BETWEEN on bucket starts.
+        let apps = db
+            .query_range_top_apps(from_ts, to_ts - 1, limit.unwrap_or(15).clamp(1, 50))
+            .map_err(history_error)?;
+        Ok(WindowSummary { apps, totals, from_ts, to_ts })
     })
     .await
 }
@@ -481,7 +517,9 @@ fn main() {
             mark_recent,
             get_live_snapshot,
             get_timeline,
-            get_window_apps,
+            get_window_summary,
+            diagnose,
+            doctor,
             get_memory_growth,
             get_energy_ledger,
             get_cmdlines,

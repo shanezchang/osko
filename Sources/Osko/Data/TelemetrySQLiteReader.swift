@@ -144,7 +144,7 @@ public actor TelemetrySQLiteReader {
         limit: Int = 25,
         sortBy: RangeSortKey = .cpuAvg
     ) -> [RangeAppSummaryDTO] {
-        guard let db = openReadOnly() else { return [] }
+        guard fromTs < toTs, let db = openReadOnly() else { return [] }
         defer { sqlite3_close(db) }
 
         let span = max(1, toTs - fromTs)
@@ -189,7 +189,7 @@ public actor TelemetrySQLiteReader {
                    AVG(h.wakeups), CAST(SUM(h.disk_bps * 5) AS INTEGER), COUNT(*)
             FROM app_hot h
             JOIN apps a ON a.app_id = h.app_id
-            WHERE h.ts BETWEEN ?1 AND ?2
+            WHERE h.ts >= ?1 AND h.ts < ?2
             GROUP BY h.app_id
             ORDER BY \(orderExpr)
             LIMIT ?3
@@ -207,7 +207,7 @@ public actor TelemetrySQLiteReader {
                    AVG(h.wakeups_avg), SUM(h.disk_bytes), SUM(h.minutes)
             FROM app_hour h
             JOIN apps a ON a.app_id = h.app_id
-            WHERE h.ts BETWEEN ?1 AND ?2
+            WHERE h.ts >= ?1 AND h.ts < ?2
             GROUP BY h.app_id
             ORDER BY \(orderExpr)
             LIMIT ?3
@@ -225,7 +225,7 @@ public actor TelemetrySQLiteReader {
                    AVG(m.wakeups_avg), SUM(m.disk_bytes), COUNT(*)
             FROM app_minute m
             JOIN apps a ON a.app_id = m.app_id
-            WHERE m.ts BETWEEN ?1 AND ?2
+            WHERE m.ts >= ?1 AND m.ts < ?2
             GROUP BY m.app_id
             ORDER BY \(orderExpr)
             LIMIT ?3
@@ -481,7 +481,7 @@ public actor TelemetrySQLiteReader {
     }
 
     public func queryWindowTotals(from fromTs: Int64, to toTs: Int64) -> WindowTotalsDTO {
-        guard fromTs <= toTs, let db = openReadOnly() else { return .empty }
+        guard fromTs < toTs, let db = openReadOnly() else { return .empty }
         defer { sqlite3_close(db) }
 
         // Union only whole rollups and uncovered sample intervals, in one WAL snapshot.
@@ -529,7 +529,7 @@ public actor TelemetrySQLiteReader {
                 let legacySecs = isHour ? "minutes * 60.0" : "MIN(COALESCE(\(column("sample_count")), 12), 12) * 5.0"
                 let active = column("active_secs")
                 let seconds = "COALESCE(\(active), \(legacySecs))"
-                let peakInRange = columns.contains("peak_ts") ? "peak_ts BETWEEN ?1 AND ?2" : whole
+                let peakInRange = columns.contains("peak_ts") ? "peak_ts >= ?1 AND peak_ts < ?2" : whole
                 // NULL coverage identifies migrated legacy rows. A real zero is not a fallback.
                 tiers.append("""
                 SELECT \(metrics), \(seconds), COALESCE(\(column("disk_secs")), \(seconds)),
@@ -541,15 +541,15 @@ public actor TelemetrySQLiteReader {
                 continue
             }
 
-            // dt includes carry into the previous minute. Clip (ts - dt, ts] at
-            // both window edges and at the split if either minute already rolled up.
+            // Clip (ts - dt, ts] at both edges and the minute split. A reading
+            // at the right edge can close an interval but cannot supply a peak.
             let dt = column("dt_secs")
             let current = "m IN minutes OR (m / 3600) * 3600 IN hours"
             let previous = "m - 60 IN minutes OR ((m - 60) / 3600) * 3600 IN hours"
             tiers.append("""
             SELECT \(metrics), secs, CASE WHEN \(column("physical_disk_available")) = 0 THEN 0 ELSE secs END,
                    CASE WHEN power_watts >= 0 THEN power_watts * secs / 3600.0 END,
-                   CASE WHEN \(dt) IS NOT NULL AND ts <= ?2 AND NOT (\(current)) THEN power_watts END, 1
+                   CASE WHEN \(dt) IS NOT NULL AND ts < ?2 THEN power_watts END, 1
             FROM (
                 SELECT *, MAX(0.0,
                     MIN(ts - ?1, CASE WHEN \(previous) THEN dt - carry ELSE dt END) -
@@ -571,8 +571,8 @@ public actor TelemetrySQLiteReader {
         SELECT SUM(dr * disk_secs) FILTER (WHERE whole), SUM(dw * disk_secs) FILTER (WHERE whole),
                SUM(ni * secs) FILTER (WHERE whole), SUM(no * secs) FILTER (WHERE whole),
                SUM(wh) FILTER (WHERE whole),
-               MAX(cpu) FILTER (WHERE whole AND ts <= ?2), MAX(gpu) FILTER (WHERE whole AND ts <= ?2),
-               MAX(fan) FILTER (WHERE whole AND ts <= ?2), MAX(peak) FILTER (WHERE peak >= 0)
+               MAX(cpu) FILTER (WHERE whole AND ts < ?2), MAX(gpu) FILTER (WHERE whole AND ts < ?2),
+               MAX(fan) FILTER (WHERE whole AND ts < ?2), MAX(peak) FILTER (WHERE peak >= 0)
         FROM samples
         """
         var stmt: OpaquePointer?

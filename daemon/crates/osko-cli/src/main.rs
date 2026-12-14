@@ -9,7 +9,9 @@ use report::ReportPeriod;
 use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod diagnostics;
 mod history;
+mod mcp;
 mod report;
 
 const MAX_HOURS: i64 = 24 * 365;
@@ -160,11 +162,15 @@ enum CliAction {
     Help,
     Version,
     Status,
+    Doctor,
+    Mcp,
+    Diagnose { from: i64, to: i64 },
     Why {
         hours: i64,
     },
     Replay {
         ts: i64,
+        brief: bool,
     },
     Mark {
         note: String,
@@ -232,6 +238,9 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
     let mut command: Option<&str> = None;
     let mut name = None;
     let mut at = None;
+    let mut from = None;
+    let mut to = None;
+    let mut brief = false;
     let mut note = None;
     let mut calendar = None;
     let mut breakdown = false;
@@ -259,7 +268,7 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
         if inline_val.is_some()
             && matches!(
                 flag,
-                "-h" | "--help" | "-V" | "--version" | "--json" | "--breakdown"
+                "-h" | "--help" | "-V" | "--version" | "--json" | "--breakdown" | "--brief"
             )
         {
             return Err(format!("{flag} does not take a value"));
@@ -269,11 +278,15 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
             "-V" | "--version" => version = true,
             "--json" => json = true,
             "--breakdown" => breakdown = true,
-            "--at" => {
+            "--brief" => brief = true,
+            "--at" | "--from" | "--to" => {
                 let val = take_opt_value(args, &mut i, inline_val, flag)?;
-                at = Some(
-                    osko_core::parse_local_time(val).map_err(|e| format!("invalid --at: {e}"))?,
-                );
+                let ts = diagnostics::timestamp(val).map_err(|e| format!("invalid {flag}: {e}"))?;
+                match flag {
+                    "--at" => at = Some(ts),
+                    "--from" => from = Some(ts),
+                    _ => to = Some(ts),
+                }
             }
             "--note" => {
                 let val = take_opt_value(args, &mut i, inline_val, flag)?.trim();
@@ -382,8 +395,9 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
     let cmd = command.unwrap_or("status");
     // Validate after parsing so command flags can come before the command, too.
     let allowed: &[&str] = match cmd {
-        "status" | "dev" => &[],
-        "why" => &["--hours", "--at"],
+        "status" | "dev" | "doctor" | "mcp" => &[],
+        "diagnose" => &["--from", "--to"],
+        "why" => &["--hours", "--at", "--brief"],
         "mark" => &["--note"],
         "incidents" => &["--hours"],
         "app" => &["--days"],
@@ -404,8 +418,23 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
     }
     let action = match cmd {
         "status" => CliAction::Status,
+        "doctor" => CliAction::Doctor,
+        "mcp" => {
+            if json || args.iter().any(|v| v == "--lang" || v.starts_with("--lang=")) {
+                return Err("mcp takes no flags; stdin and stdout are JSON-RPC only".into());
+            }
+            CliAction::Mcp
+        }
+        "diagnose" => {
+            let (Some(from), Some(to)) = (from, to) else {
+                return Err("diagnose requires --from and --to".into());
+            };
+            diagnostics::validate_range(from, to).map_err(|e| e.to_string())?;
+            CliAction::Diagnose { from, to }
+        }
         "why" => match at {
-            Some(ts) => CliAction::Replay { ts },
+            Some(ts) => CliAction::Replay { ts, brief },
+            None if brief => return Err("--brief requires --at".into()),
             None => CliAction::Why {
                 hours: hours.unwrap_or(24),
             },
@@ -547,8 +576,11 @@ fn main() -> Result<()> {
     let ParsedCli { action, json, lang } = parsed;
     match action {
         CliAction::Status => cmd_status(json, lang),
+        CliAction::Doctor => diagnostics::check(json, lang),
+        CliAction::Diagnose { from, to } => diagnostics::diagnose(from, to, json, lang),
+        CliAction::Mcp => mcp::serve(),
         CliAction::Why { hours } => cmd_why(hours, json, lang),
-        CliAction::Replay { ts } => history::replay(ts, json, lang),
+        CliAction::Replay { ts, brief } => history::replay(ts, brief, json, lang),
         CliAction::Mark { note } => history::mark(&note, json, lang),
         CliAction::Incidents { hours } => history::incidents(hours, json, lang),
         CliAction::App { name, days } => history::app(name.as_deref(), days, json, lang),
@@ -592,8 +624,14 @@ fn print_help(lang: Lang) {
             "Osko {VERSION} — Windows & macOS hardware vitals and historical diagnostics\n\n\
              Usage: osko <command> [--json] [--lang en|zh]\n  \
                osko status                                 Daemon health and live hardware vitals\n  \
+               osko doctor [--json]                        Passive recorder and history checks\n  \
+               osko diagnose --from <time> --to <time>     [start, end), <=30 days, local time or Unix seconds; --json for agents\n  \
+               osko mcp                                    Read-only MCP server over stdio; no network listener\n  \
                osko why [--hours 24]                       Recent incidents, top apps and memory growth\n  \
-               osko why --at <YYYY-MM-DDTHH:MM[:SS]|Unix>  Replay a local time or Unix second\n  \
+               osko why --at <YYYY-MM-DD[THH:MM[:SS]]|Unix>  Local time (default midnight) or Unix seconds\n  \
+               osko why --at <time> --brief [--json]       Text brief; --json returns only osko.replay.v1\n    \
+                 Up to 5 apps: [time-30s, time] for hot samples, entire containing minute/hour otherwise.\n    \
+                 CPU: host = whole machine; app cpu_avg = 100% per core. JSON times are Unix seconds.\n  \
                osko mark [--note <text>]                   Save recent samples (up to 200 characters)\n  \
                osko incidents [--hours 24]                 Grouped incidents and bookmarks\n  \
                osko app [name] [--days 7]                  App and project profiles\n  \
@@ -608,8 +646,14 @@ fn print_help(lang: Lang) {
             "Osko {VERSION} — Windows 与 macOS 硬件监测和历史负载诊断\n\n\
              用法: osko <命令> [--json] [--lang en|zh]\n  \
                osko status                                 查看后台服务与当前硬件、负载概况\n  \
+               osko doctor [--json]                        被动检查采集器与历史库，不提高采样频率\n  \
+               osko diagnose --from <时间> --to <时间>     整段诊断，左闭右开，最长30天；支持本地时间、Unix秒和 --json\n  \
+               osko mcp                                    本地只读 MCP，通过标准输入输出通信，不监听网络\n  \
                osko why [--hours 24]                       查看近期异常、主要进程与内存增长\n  \
-               osko why --at <YYYY-MM-DDTHH:MM[:SS]|Unix>  按本地时间或 Unix 秒回放\n  \
+               osko why --at <YYYY-MM-DD[THH:MM[:SS]]|Unix>  按本地时间（默认零点）或 Unix 秒回放\n  \
+               osko why --at <时间> --brief [--json]       默认文本摘要；加 --json 只输出 osko.replay.v1\n    \
+                 最多 5 个应用：热层取目标时刻及此前 30 秒，分钟/小时层取包含该时刻的整桶。\n    \
+                 CPU 按整机计，应用 cpu_avg 按单核 100% 计。JSON 时间戳均为 Unix 秒。\n  \
                osko mark [--note <备注>]                   保存最近现场（备注最多 200 字符）\n  \
                osko incidents [--hours 24]                 查看聚合异常与手动标记\n  \
                osko app [名称] [--days 7]                  查看应用与项目画像\n  \
@@ -1309,15 +1353,39 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_require_unambiguous_read_only_inputs() {
+        let parse = |v: &[&str]| parse_cli_args(&s(v), Lang::En).map(|p| p.action);
+        assert_eq!(parse(&["doctor", "--json"]).unwrap(), CliAction::Doctor);
+        assert_eq!(parse(&["mcp"]).unwrap(), CliAction::Mcp);
+        assert_eq!(parse(&["--to=160", "diagnose", "--from", "100"]).unwrap(), CliAction::Diagnose { from: 100, to: 160 });
+        for args in [
+            &["diagnose"][..], &["diagnose", "--from=100"],
+            &["diagnose", "--to=200", "--from=100", "--from=150"],
+            &["diagnose", "--from=200", "--to=200"],
+            &["diagnose", "--from=0", "--to=2592001"],
+            &["diagnose", "--from=253402300798", "--to=253402300799"],
+            &["doctor", "--note=abc"], &["mcp", "--json"], &["mcp", "--lang=zh"],
+        ] {
+            assert!(parse(args).is_err(), "accepted {args:?}");
+        }
+    }
+
+    #[test]
     fn parse_replay_mark_and_incidents() {
         let parse = |args: &[&str]| parse_cli_args(&s(args), Lang::En).unwrap().action;
         for stamp in ["2024-02-29T12:34", "2024-02-29T12:34:56", "1709200000"] {
             let ts = osko_core::parse_local_time(stamp).unwrap();
-            assert_eq!(parse(&["why", "--at", stamp]), CliAction::Replay { ts });
+            assert_eq!(
+                parse(&["why", "--at", stamp]),
+                CliAction::Replay { ts, brief: false }
+            );
         }
         assert_eq!(
             parse(&["--at=1709200000", "why"]),
-            CliAction::Replay { ts: 1709200000 }
+            CliAction::Replay {
+                ts: 1709200000,
+                brief: false
+            }
         );
         assert_eq!(
             parse(&["mark"]),
@@ -1335,6 +1403,33 @@ mod tests {
             parse(&["incidents", "--hours=72"]),
             CliAction::Incidents { hours: 72 }
         );
+    }
+
+    #[test]
+    fn parse_brief_accepts_local_dates_and_unix_seconds_only_for_replay() {
+        let local = |time| osko_core::parse_local_time(time).unwrap();
+        for (stamp, ts) in [
+            ("2024-02-29", local("2024-02-29T00:00")),
+            ("2024-02-29T12:34", local("2024-02-29T12:34")),
+            ("1709200000", 1709200000),
+            ("0", 0),
+        ] {
+            let parsed =
+                parse_cli_args(&s(&["why", "--at", stamp, "--brief", "--json"]), Lang::En).unwrap();
+            assert!(parsed.json);
+            assert_eq!(parsed.action, CliAction::Replay { ts, brief: true });
+        }
+        let text = parse_cli_args(&s(&["--brief", "why", "--at=123"]), Lang::Zh).unwrap();
+        assert!(!text.json);
+        assert_eq!(
+            text.action,
+            CliAction::Replay {
+                ts: 123,
+                brief: true
+            }
+        );
+        let err = parse_cli_args(&s(&["why", "--brief", "--json"]), Lang::En).unwrap_err();
+        assert!(err.contains("--at"));
     }
 
     #[test]
@@ -1403,6 +1498,12 @@ mod tests {
             &["why", "--at", "2025-02-29T10:00"],
             &["why", "--at", "--json"],
             &["why", "--at=123", "--hours=2"],
+            &["why", "--brief", "--hours=2"],
+            &["why", "--at=123", "--brief=true"],
+            &["why", "--at=123", "--brief", "--brief"],
+            &["why", "--at=2025-02-29", "--brief"],
+            &["why", "--at=2024-02-29T12:34:00Z", "--brief"],
+            &["status", "--brief"],
             &["mark", "--note="],
             &["mark", "--version"],
             &["mark", "--note", "--json"],
