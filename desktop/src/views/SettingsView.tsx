@@ -139,11 +139,12 @@ export const SettingsView: React.FC<Props> = ({
             </div>
             <div className="col-span-2 lg:col-span-4 text-[11px] break-all space-y-0.5" style={{ color: 'var(--ink-muted)' }}>
               <div>DB: {d.db_path}</div>
+              <div>{t(lang, 'Last system write', '最近系统样本落库')} · {d.last_persisted_ts ? new Date(d.last_persisted_ts * 1000).toLocaleString() : '—'} · {t(lang, 'Write failures since start', '启动以来写入失败')} {d.write_failures ?? '—'}</div>
               <div>
                 {t(
                   lang,
-                  'Retention: 5s hot (25m) · 1m minute (48h) · 1h hour / daily ledger / incidents (Permanent, never pruned)',
-                  '保留策略：5 秒高频 (25m) · 1 分钟明细 (48h) · 1 小时历史 / 每日电量账单 / 异常记录（永久保存，永不过期）'
+                  '2–5s system samples (25m) · minute history (48h) · hours, bills, events and saved scenes retained locally',
+                  '系统采样 2–5 秒（保留 25 分钟）· 分钟明细保留 48 小时 · 小时历史、账单、事件和已保存现场长期保留'
                 )}
               </div>
             </div>
@@ -169,7 +170,12 @@ osko energy --lang zh      # 永久日/月/年累计耗电与电费账单
 osko top --by mem          # 当前内存占用前 15 应用分组
 osko leaks --hours 6       # 近 6 小时持续内存增长排行
 osko dev --lang zh         # 本地开发服务与 TCP 监听端口
-osko why --hours 24        # 过去 24 小时异常与高负载归因`}</pre>
+osko why --hours 24        # 过去 24 小时异常与高负载归因
+osko mark --note "stutter" # 保留最近五分钟
+osko why --at 2026-12-14T10:00
+osko incidents --hours 24  # 合并相近事件
+osko app --days 7          # 应用与项目画像
+osko report --days 30      # 运行报告`}</pre>
       </div>
     </div>
   );

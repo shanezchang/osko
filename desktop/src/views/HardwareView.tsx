@@ -38,9 +38,9 @@ export const HardwareView: React.FC<Props> = ({ lang, snapshot }) => {
               </div>
               <div className="h-14 flex items-end rounded overflow-hidden" style={{ backgroundColor: 'var(--ground)' }}>
                 <div
-                  className="w-full transition-all duration-300"
+                  className="w-full transition-[height] duration-150 ease-out"
                   style={{
-                    height: `${Math.max(4, Math.min(100, c.total))}%`,
+                    height: `${Math.max(0, Math.min(100, c.total))}%`,
                     backgroundColor: c.total >= 80 ? 'var(--vermilion)' : 'var(--teal)',
                   }}
                 />
@@ -109,6 +109,9 @@ export const HardwareView: React.FC<Props> = ({ lang, snapshot }) => {
             </div>
           </div>
 
+          {host.fans.length > 0 && (host.cpu_temp_c == null || host.ssd_temp_c == null) && (
+            <p className="hint">{t(lang, 'Missing temperatures are not zero. CPU and SSD readings require HWiNFO shared memory.', '横线表示温度未采集。CPU、SSD 温度需要 HWiNFO 共享内存。')}</p>
+          )}
           <div className="space-y-1.5">
             {host.fans.length === 0 ? (
               <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>

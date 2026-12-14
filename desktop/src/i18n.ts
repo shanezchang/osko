@@ -1,4 +1,18 @@
-import type { Lang } from './types';
+import type { Episode, Lang } from './types';
+
+export function episodeLabel(lang: Lang, item: Episode) {
+  const labels: Record<string, [string, string]> = {
+    bookmark: ['Bookmark', '手动记录'],
+    cpu_spike: item.scope === 'app' ? ['App CPU spike', '应用 CPU 高负载'] : ['CPU spike', 'CPU 高负载'],
+    memory_pressure: ['Memory pressure', '内存压力'],
+    swap_surge: item.scope === 'host' ? ['Page file growth', '分页文件增长'] : ['Legacy commit over RAM', '旧版提交量变化'],
+    disk_storm: item.scope === 'host' ? ['Physical I/O spike', '物理盘吞吐峰值'] : ['Legacy logical I/O', '旧版逻辑 I/O 峰值'],
+    thermal_throttle: ['Thermal pressure', '温度升高'],
+    wakeup_storm: ['Wakeup spike', '高频唤醒'],
+  };
+  const label = labels[item.kind];
+  return label ? t(lang, ...label) : item.title;
+}
 
 export function t(lang: Lang, en: string, zh: string): string {
   return lang === 'zh' ? zh : en;

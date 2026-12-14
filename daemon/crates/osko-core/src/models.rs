@@ -56,6 +56,15 @@ pub struct HostTelemetry {
     pub mem_physical: u64,
     pub swap_used: u64,
     pub swap_total: u64,
+    /// False invalidates both swap counters; None means the source did not report availability.
+    #[serde(default)]
+    pub pagefile_available: Option<bool>,
+    #[serde(default)]
+    pub commit_bytes: Option<u64>,
+    #[serde(default)]
+    pub commit_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub pages_in_per_sec: Option<f64>,
     pub mem_pressure: i32, // 1=normal, 2=warning, 4=critical
 
     pub gpu_pct: Option<f64>,
@@ -66,6 +75,14 @@ pub struct HostTelemetry {
     pub gpu_mem: Option<u64>,
     #[serde(default)]
     pub gpu_alloc_mem: Option<u64>,
+    /// False invalidates the physical disk rates and cumulative I/O counters, not volume sizes.
+    #[serde(default)]
+    pub physical_disk_available: Option<bool>,
+    /// Process transfer counters can include cache, network and device I/O.
+    #[serde(default)]
+    pub logical_read_bps: Option<f64>,
+    #[serde(default)]
+    pub logical_write_bps: Option<f64>,
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
     #[serde(default)]
@@ -93,6 +110,9 @@ pub struct HostTelemetry {
     #[serde(default)]
     pub net_vpn_active: bool,
 
+    /// Seconds since the last input in the collector's interactive session.
+    #[serde(default)]
+    pub idle_secs: Option<u64>,
     pub power_watts: Option<f64>,
     #[serde(default)]
     pub cpu_power_watts: Option<f64>,
@@ -197,6 +217,14 @@ pub struct CoverageInfo {
     pub sample_ms: f64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct RecentCoverage {
+    pub minutes: u32,
+    pub mean_cpu: Option<f64>,
+    pub mean_ram: Option<f64>,
+    pub max_pressure: Option<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DaemonHealth {
     pub pid: i32,
@@ -207,6 +235,12 @@ pub struct DaemonHealth {
     pub self_mem_bytes: u64,
     pub sample_interval_secs: u64,
     pub total_samples: u64,
+    #[serde(default)]
+    pub last_persisted_ts: Option<i64>,
+    #[serde(default)]
+    pub write_failures: u64,
+    #[serde(default)]
+    pub recent: Option<RecentCoverage>,
     pub db_path: String,
     pub db_size_bytes: u64,
     pub hot_rows: u64,
@@ -253,6 +287,8 @@ pub struct TimelinePoint {
     pub mem_compressed: u64,
     pub mem_physical: u64,
     pub swap_used: u64,
+    pub pagefile_available: Option<bool>,
+    pub physical_disk_available: Option<bool>,
     pub mem_pressure: i32,
     pub gpu_pct: Option<f64>,
     pub disk_read_bps: f64,
@@ -283,26 +319,59 @@ pub struct WindowTotals {
     pub peak_power_watts: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct DailyEnergyRow {
     pub day: String, // YYYY-MM-DD (local time)
     pub day_ts: i64,
+    /// Telemetry coverage; not a measurement of user input.
     pub active_secs: u64,
+    /// Includes estimated_wh from pre-interval records.
     pub energy_wh: f64,
     pub power_avg_w: Option<f64>,
     pub power_peak_w: Option<f64>,
+    pub peak_ts: Option<i64>,
+    pub cpu_wh: Option<f64>,
+    pub gpu_wh: Option<f64>,
+    pub idle_wh: Option<f64>,
+    pub active_wh: Option<f64>,
+    #[serde(default)]
+    pub measured_secs: u64,
+    #[serde(default)]
+    pub estimated_wh: f64,
+    #[serde(default)]
+    pub estimated_secs: u64,
+    // Input status coverage is independent of power availability.
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub busy_secs: u64,
     pub cpu_avg: f64,
     pub gpu_avg: Option<f64>,
     pub disk_bytes: u64,
     pub net_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct MonthlyEnergyRow {
     pub month: String, // YYYY-MM (local time)
     pub active_secs: u64,
     pub energy_wh: f64,
     pub power_peak_w: Option<f64>,
+    pub peak_ts: Option<i64>,
+    pub cpu_wh: Option<f64>,
+    pub gpu_wh: Option<f64>,
+    pub idle_wh: Option<f64>,
+    pub active_wh: Option<f64>,
+    #[serde(default)]
+    pub measured_secs: u64,
+    #[serde(default)]
+    pub estimated_wh: f64,
+    #[serde(default)]
+    pub estimated_secs: u64,
+    #[serde(default)]
+    pub idle_secs: u64,
+    #[serde(default)]
+    pub busy_secs: u64,
     pub days: u32,
 }
 
@@ -316,7 +385,14 @@ pub struct EnergyLedger {
     pub year_active_secs: u64,
     pub all_time_wh: f64,
     pub all_time_active_secs: u64,
+    #[serde(default)]
+    pub all_time_measured_secs: u64,
+    #[serde(default)]
+    pub all_time_estimated_wh: f64,
+    #[serde(default)]
+    pub all_time_estimated_secs: u64,
     pub peak_power_watts: Option<f64>,
+    pub peak_ts: Option<i64>,
     pub first_record_ts: Option<i64>,
     pub daily: Vec<DailyEnergyRow>,
     pub monthly: Vec<MonthlyEnergyRow>,

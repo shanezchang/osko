@@ -1,12 +1,19 @@
 use anyhow::{Context, Result, bail};
 use osko_core::db::TelemetryDb;
 use osko_core::ipc;
-use osko_core::models::{IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot};
+use osko_core::models::{
+    AppGroup, HostTelemetry, IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot,
+};
 use osko_core::paths;
+use report::ReportPeriod;
 use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod history;
+mod report;
+
 const MAX_HOURS: i64 = 24 * 365;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lang {
@@ -49,122 +56,93 @@ impl Lang {
         }
     }
 
-    fn incident_title(self, inc: &IncidentRecord) -> String {
-        if self == Lang::En {
-            return inc.title.clone();
+    fn app_cpu(self) -> &'static str {
+        self.t("App CPU: 100% = one core", "应用 CPU：单核 100%")
+    }
+
+    fn incident_title(self, kind: &str, scope: Option<&str>, peak: f64, title: &str) -> String {
+        if !peak.is_finite() {
+            return title.into();
         }
-        let peak = if inc.peak_value.is_finite() {
-            inc.peak_value
-        } else {
-            0.0
-        };
-        match inc.kind.as_str() {
-            "cpu_spike" => format!("CPU 飙升 {:.0}%", peak),
-            "memory_pressure" => format!("内存压力过高 ({:.0}% 已用)", peak),
-            "swap_surge" => format!("Swap 激增至 {:.1} GiB", peak),
-            "disk_storm" => format!("高强度磁盘 I/O {:.0} MB/s", peak),
-            "thermal_throttle" => "触发温控降频".into(),
-            "wakeup_storm" => format!("高频唤醒 {:.0}/s", peak),
-            _ => inc.title.clone(),
+        match kind {
+            "cpu_spike" => {
+                let label = match scope {
+                    Some("host") => self.t("Host CPU", "整机 CPU"),
+                    Some("app") => self.app_cpu(),
+                    _ => self.t("CPU (unknown scope)", "CPU（口径未知）"),
+                };
+                format!("{label} · {} {peak:.0}%", self.t("peak", "峰值"))
+            }
+            "memory_pressure" => format!(
+                "{} {peak:.0}%",
+                self.t("Memory pressure · used", "内存压力 · 已用")
+            ),
+            "swap_surge" if cfg!(windows) && scope.is_none() => format!(
+                "{} {peak:.1} GiB", self.t("Legacy commit over RAM", "旧版超出 RAM 的提交量")
+            ),
+            "swap_surge" => {
+                let name = if cfg!(windows) {
+                    self.t("Pagefile", "分页文件")
+                } else {
+                    "Swap"
+                };
+                format!("{name} {} {peak:.1} GiB", self.t("surge to", "激增至"))
+            }
+            "disk_storm" if cfg!(windows) && scope.is_none() => format!(
+                "{} {peak:.0} MiB/s", self.t("Legacy logical I/O", "旧版进程逻辑 I/O")
+            ),
+            "disk_storm" => format!(
+                "{} {peak:.0} MiB/s",
+                self.t("Physical disk I/O", "物理磁盘 I/O")
+            ),
+            "thermal_throttle" => self.t("Thermal pressure", "温度压力升高").into(),
+            "wakeup_storm" => format!("{} {peak:.0}/s", self.t("High wakeups", "高频唤醒")),
+            "bookmark" => self.t("Bookmark", "手动标记").into(),
+            _ => title.into(),
         }
     }
 
-    fn incident_summary(self, inc: &IncidentRecord) -> String {
-        if self == Lang::En {
-            return inc.summary.clone();
-        }
-        let dur = (inc.end_ts - inc.start_ts).max(5);
-        let details: Option<serde_json::Value> = serde_json::from_str(&inc.details_json).ok();
+    fn incident_summary(self, inc: &IncidentRecord, details: &serde_json::Value) -> String {
+        let dur = fmt_duration(inc.end_ts.saturating_sub(inc.start_ts).max(0) as u64);
         match inc.kind.as_str() {
-            "cpu_spike" => {
-                let top = details
-                    .as_ref()
-                    .and_then(|d| d.get("top"))
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .take(2)
-                            .filter_map(|item| {
-                                let pair = item.as_array()?;
-                                Some(format!(
-                                    "{} {:.0}%",
-                                    pair.first()?.as_str()?,
-                                    pair.get(1)?.as_f64()?
-                                ))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default();
-                if top.is_empty() {
-                    format!("持续 {dur}s")
-                } else {
-                    format!("持续 {dur}s · {top}")
-                }
-            }
-            "memory_pressure" => {
-                let top = details
-                    .as_ref()
-                    .and_then(|d| d.get("top_gb"))
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .take(2)
-                            .filter_map(|item| {
-                                let pair = item.as_array()?;
-                                Some(format!(
-                                    "{} {:.1}G",
-                                    pair.first()?.as_str()?,
-                                    pair.get(1)?.as_f64()?
-                                ))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default();
-                if top.is_empty() {
-                    inc.summary.clone()
-                } else {
-                    format!("主要占用: {top}")
-                }
-            }
-            "swap_surge" => {
-                let delta_mb = details
-                    .as_ref()
-                    .and_then(|d| d.get("delta_mb"))
-                    .and_then(|v| v.as_f64())
-                    .filter(|v| v.is_finite() && *v > 0.0);
-                let app = inc.primary_app_name.as_deref().unwrap_or("未知应用");
-                if let Some(mb) = delta_mb {
-                    let window_str = details
-                        .as_ref()
-                        .and_then(|d| d.get("elapsed_secs"))
-                        .and_then(|v| v.as_i64())
-                        .map(|s| {
-                            if s >= 60 {
-                                format!("{} 分钟", (s + 30) / 60)
-                            } else {
-                                format!("{s} 秒")
-                            }
+            "cpu_spike" | "memory_pressure" => {
+                let cpu = inc.kind == "cpu_spike";
+                let key = if cpu { "top" } else { "top_gb" };
+                let top = details[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(2)
+                    .filter_map(|pair| {
+                        let name = pair[0].as_str()?;
+                        let val = pair[1].as_f64()?;
+                        Some(if cpu {
+                            format!("{name} {val:.0}%")
+                        } else {
+                            format!("{name} {val:.1} GiB")
                         })
-                        .unwrap_or_else(|| "5 分钟".into());
-                    format!("{window_str}内 +{mb:.0} MiB · 主要应用: {app}")
-                } else {
-                    format!("主要应用: {app}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if top.is_empty() {
+                    return dur;
                 }
+                let label = if cpu {
+                    self.app_cpu()
+                } else {
+                    self.t("Concurrent usage", "同期占用")
+                };
+                format!("{dur} · {label} · {top}")
             }
-            "disk_storm" => format!(
-                "持续 {dur}s · 主要来源: {}",
-                inc.primary_app_name.as_deref().unwrap_or("系统 I/O")
-            ),
-            "thermal_throttle" => format!(
-                "持续 {dur}s · 主要负载: {}",
-                inc.primary_app_name.as_deref().unwrap_or("高负载任务")
-            ),
-            "wakeup_storm" => format!(
-                "{} 频繁唤醒 CPU",
-                inc.primary_app_name.as_deref().unwrap_or("未知应用")
-            ),
+            "swap_surge" => match details["delta_mb"].as_f64() {
+                Some(mb) => format!("{dur} · +{mb:.0} MiB"),
+                None => dur,
+            },
+            "disk_storm" => dur,
+            "thermal_throttle" | "wakeup_storm" => match inc.primary_app_name.as_deref() {
+                Some(app) => format!("{dur} · {app}"),
+                None => dur,
+            },
             _ => inc.summary.clone(),
         }
     }
@@ -180,12 +158,41 @@ enum TopSort {
 #[derive(Debug, PartialEq)]
 enum CliAction {
     Help,
+    Version,
     Status,
-    Why { hours: i64 },
-    Top { by: TopSort, limit: usize },
-    Leaks { hours: i64, limit: usize },
+    Why {
+        hours: i64,
+    },
+    Replay {
+        ts: i64,
+    },
+    Mark {
+        note: String,
+    },
+    Incidents {
+        hours: i64,
+    },
+    App {
+        name: Option<String>,
+        days: usize,
+    },
+    Report {
+        period: ReportPeriod,
+    },
+    Top {
+        by: TopSort,
+        limit: usize,
+    },
+    Leaks {
+        hours: i64,
+        limit: usize,
+    },
     Dev,
-    Energy { days: usize, tariff: f64 },
+    Energy {
+        days: usize,
+        tariff: f64,
+        breakdown: bool,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -221,7 +228,14 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
     let mut json = false;
     let mut lang = default_lang;
     let mut help = false;
-    let mut command: Option<String> = None;
+    let mut version = false;
+    let mut command: Option<&str> = None;
+    let mut name = None;
+    let mut at = None;
+    let mut note = None;
+    let mut calendar = None;
+    let mut breakdown = false;
+    let mut options = Vec::new();
     let mut hours: Option<i64> = None;
     let mut limit: Option<i64> = None;
     let mut by: Option<TopSort> = None;
@@ -236,15 +250,44 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
             _ => (arg, None),
         };
 
-        match flag {
-            "-h" | "--help" => {
-                help = true;
+        if flag.starts_with("--") && !matches!(flag, "--help" | "--version" | "--json" | "--lang") {
+            if options.contains(&flag) {
+                return Err(format!("duplicate option: {flag}"));
             }
-            "--json" => {
-                if inline_val.is_some() {
-                    return Err("--json does not take a value".into());
+            options.push(flag);
+        }
+        if inline_val.is_some()
+            && matches!(
+                flag,
+                "-h" | "--help" | "-V" | "--version" | "--json" | "--breakdown"
+            )
+        {
+            return Err(format!("{flag} does not take a value"));
+        }
+        match flag {
+            "-h" | "--help" => help = true,
+            "-V" | "--version" => version = true,
+            "--json" => json = true,
+            "--breakdown" => breakdown = true,
+            "--at" => {
+                let val = take_opt_value(args, &mut i, inline_val, flag)?;
+                at = Some(
+                    osko_core::parse_local_time(val).map_err(|e| format!("invalid --at: {e}"))?,
+                );
+            }
+            "--note" => {
+                let val = take_opt_value(args, &mut i, inline_val, flag)?.trim();
+                if val.is_empty() || val.chars().count() > 200 {
+                    return Err("--note must contain 1 to 200 characters".into());
                 }
-                json = true;
+                note = Some(val.to_string());
+            }
+            "--month" | "--year" => {
+                let val = take_opt_value(args, &mut i, inline_val, flag)?;
+                if calendar.is_some() {
+                    return Err("--month and --year are mutually exclusive".into());
+                }
+                calendar = Some(ReportPeriod::calendar(flag, val)?);
             }
             "--lang" => {
                 let val = take_opt_value(args, &mut i, inline_val, "--lang")?;
@@ -307,75 +350,94 @@ fn parse_cli_args(args: &[String], default_lang: Lang) -> std::result::Result<Pa
             other if other.starts_with('-') => {
                 return Err(format!("unknown flag: {other}"));
             }
-            positional => {
-                if command.is_none() {
-                    command = Some(positional.to_string());
-                } else {
-                    return Err(format!("unexpected positional argument: {positional}"));
-                }
+            positional if command.is_none() => command = Some(positional),
+            positional
+                if command == Some("app") && name.is_none() && !positional.trim().is_empty() =>
+            {
+                name = Some(positional.trim().to_string());
             }
+            other => return Err(format!("unexpected positional argument: {other}")),
         }
         i += 1;
     }
 
-    if help || command.as_deref() == Some("help") {
+    if help || command == Some("help") {
         return Ok(ParsedCli {
             action: CliAction::Help,
             json,
             lang,
         });
     }
+    if version {
+        if command.is_some() || !options.is_empty() {
+            return Err("--version cannot be combined with a command or its options".into());
+        }
+        return Ok(ParsedCli {
+            action: CliAction::Version,
+            json,
+            lang,
+        });
+    }
 
-    let cmd = command.as_deref().unwrap_or("status");
-    let action = match cmd {
-        "status" => {
-            if hours.is_some() || limit.is_some() || by.is_some() {
-                return Err("status does not accept --hours, --limit, or --by".into());
-            }
-            CliAction::Status
-        }
-        "why" => {
-            if limit.is_some() || by.is_some() {
-                return Err("why does not accept --limit or --by".into());
-            }
-            CliAction::Why {
-                hours: hours.unwrap_or(24).clamp(1, MAX_HOURS),
-            }
-        }
-        "top" => {
-            if hours.is_some() {
-                return Err("top does not accept --hours".into());
-            }
-            CliAction::Top {
-                by: by.unwrap_or(TopSort::Cpu),
-                limit: limit.unwrap_or(15).clamp(1, 100) as usize,
-            }
-        }
-        "leaks" => {
-            if by.is_some() {
-                return Err("leaks does not accept --by".into());
-            }
-            CliAction::Leaks {
-                hours: hours.unwrap_or(6).clamp(1, MAX_HOURS),
-                limit: limit.unwrap_or(15).clamp(1, 50) as usize,
-            }
-        }
-        "dev" => {
-            if hours.is_some() || limit.is_some() || by.is_some() {
-                return Err("dev does not accept --hours, --limit, or --by".into());
-            }
-            CliAction::Dev
-        }
-        "energy" => {
-            if hours.is_some() || limit.is_some() || by.is_some() {
-                return Err("energy accepts --days and --tariff".into());
-            }
-            CliAction::Energy {
-                days: days.unwrap_or(30),
-                tariff: tariff.unwrap_or(0.55),
-            }
-        }
+    let cmd = command.unwrap_or("status");
+    // Validate after parsing so command flags can come before the command, too.
+    let allowed: &[&str] = match cmd {
+        "status" | "dev" => &[],
+        "why" => &["--hours", "--at"],
+        "mark" => &["--note"],
+        "incidents" => &["--hours"],
+        "app" => &["--days"],
+        "report" => &["--days", "--month", "--year"],
+        "top" => &["--by", "--limit"],
+        "leaks" => &["--hours", "--limit"],
+        "energy" => &["--days", "--tariff", "--breakdown"],
         other => return Err(format!("unknown command: {other}")),
+    };
+    if let Some(flag) = options.iter().find(|flag| !allowed.contains(flag)) {
+        return Err(format!("{cmd} does not accept {flag}"));
+    }
+    if hours.is_some() && at.is_some() {
+        return Err("--hours and --at are mutually exclusive".into());
+    }
+    if days.is_some() && calendar.is_some() {
+        return Err("--days cannot be combined with --month or --year".into());
+    }
+    let action = match cmd {
+        "status" => CliAction::Status,
+        "why" => match at {
+            Some(ts) => CliAction::Replay { ts },
+            None => CliAction::Why {
+                hours: hours.unwrap_or(24),
+            },
+        },
+        "mark" => CliAction::Mark {
+            note: note.unwrap_or_default(),
+        },
+        "incidents" => CliAction::Incidents {
+            hours: hours.unwrap_or(24),
+        },
+        "app" => CliAction::App {
+            name,
+            days: days.unwrap_or(7),
+        },
+        "report" => CliAction::Report {
+            period: calendar.unwrap_or(ReportPeriod::Days(days.unwrap_or(7))),
+        },
+        "top" => CliAction::Top {
+            by: by.unwrap_or(TopSort::Cpu),
+            limit: limit.unwrap_or(15).min(100) as usize,
+        },
+        "leaks" => CliAction::Leaks {
+            hours: hours.unwrap_or(6),
+            limit: limit.unwrap_or(15).min(50) as usize,
+        },
+        "dev" => CliAction::Dev,
+        "energy" => CliAction::Energy {
+            days: days.unwrap_or(30),
+            tariff: tariff.unwrap_or(0.55),
+            breakdown,
+        },
+        _ => unreachable!("command checked above"),
     };
 
     Ok(ParsedCli { action, json, lang })
@@ -450,9 +512,9 @@ fn fmt_rate(bps: f64) -> String {
     const MIB: f64 = 1_048_576.0;
     const KIB: f64 = 1024.0;
     if bps >= MIB {
-        format!("{:.1} MB/s", bps / MIB)
+        format!("{:.1} MiB/s", bps / MIB)
     } else if bps >= KIB {
-        format!("{:.0} KB/s", bps / KIB)
+        format!("{:.0} KiB/s", bps / KIB)
     } else {
         format!("{:.0} B/s", bps)
     }
@@ -482,15 +544,43 @@ fn main() -> Result<()> {
         }
     };
 
-    match parsed.action {
-        CliAction::Status => cmd_status(parsed.json, parsed.lang),
-        CliAction::Why { hours } => cmd_why(hours, parsed.json, parsed.lang),
-        CliAction::Top { by, limit } => cmd_top(by, limit, parsed.json, parsed.lang),
-        CliAction::Leaks { hours, limit } => cmd_leaks(hours, limit, parsed.json, parsed.lang),
-        CliAction::Dev => cmd_dev(parsed.json, parsed.lang),
-        CliAction::Energy { days, tariff } => cmd_energy(days, tariff, parsed.json, parsed.lang),
+    let ParsedCli { action, json, lang } = parsed;
+    match action {
+        CliAction::Status => cmd_status(json, lang),
+        CliAction::Why { hours } => cmd_why(hours, json, lang),
+        CliAction::Replay { ts } => history::replay(ts, json, lang),
+        CliAction::Mark { note } => history::mark(&note, json, lang),
+        CliAction::Incidents { hours } => history::incidents(hours, json, lang),
+        CliAction::App { name, days } => history::app(name.as_deref(), days, json, lang),
+        CliAction::Report { period } => report::report(period, json, lang),
+        CliAction::Top { by, limit } => cmd_top(by, limit, json, lang),
+        CliAction::Leaks { hours, limit } => cmd_leaks(hours, limit, json, lang),
+        CliAction::Dev => cmd_dev(json, lang),
+        CliAction::Energy {
+            days,
+            tariff,
+            breakdown,
+        } => report::energy(days, tariff, breakdown, json, lang),
+        CliAction::Version => {
+            let os = std::env::consts::OS;
+            let arch = std::env::consts::ARCH;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"version": VERSION, "os": os, "arch": arch})
+                );
+            } else {
+                let platform = match os {
+                    "windows" => "Windows",
+                    "macos" => "macOS",
+                    other => other,
+                };
+                println!("osko {VERSION} ({platform} {arch})");
+            }
+            Ok(())
+        }
         CliAction::Help => {
-            print_help(parsed.lang);
+            print_help(lang);
             Ok(())
         }
     }
@@ -499,26 +589,139 @@ fn main() -> Result<()> {
 fn print_help(lang: Lang) {
     match lang {
         Lang::En => println!(
-            "Osko — Apple Silicon hardware vitals & historical load diagnostics\n\n\
-             Usage:\n  \
-               osko status [--json] [--lang en|zh]                 Daemon health & live hardware vitals\n  \
-               osko why [--hours 24] [--json] [--lang en|zh]       Recent incidents, top apps & memory growth\n  \
-               osko top [--by cpu|mem|wakeups] [--limit 15] [--json]\n  \
-               osko leaks [--hours 6] [--limit 15] [--json]        Rank sustained net memory growth\n  \
-               osko dev [--json] [--lang en|zh]                    Active local dev services & listening ports\n  \
-               osko energy [--days 30] [--tariff 0.55] [--json]    Permanent daily/monthly energy & cost ledger"
+            "Osko {VERSION} — Windows & macOS hardware vitals and historical diagnostics\n\n\
+             Usage: osko <command> [--json] [--lang en|zh]\n  \
+               osko status                                 Daemon health and live hardware vitals\n  \
+               osko why [--hours 24]                       Recent incidents, top apps and memory growth\n  \
+               osko why --at <YYYY-MM-DDTHH:MM[:SS]|Unix>  Replay a local time or Unix second\n  \
+               osko mark [--note <text>]                   Save recent samples (up to 200 characters)\n  \
+               osko incidents [--hours 24]                 Grouped incidents and bookmarks\n  \
+               osko app [name] [--days 7]                  App and project profiles\n  \
+               osko report [--days 7 | --month YYYY-MM | --year YYYY]  Local calendar report\n  \
+               osko top [--by cpu|mem|wakeups] [--limit 15]\n  \
+               osko leaks [--hours 6] [--limit 15]         Rank sustained net memory growth\n  \
+               osko dev                                    Local services and listening ports\n  \
+               osko energy [--days 30] [--tariff 0.55] [--breakdown]  Energy, idle/active and estimated cost\n  \
+               osko --version | --help"
         ),
         Lang::Zh => println!(
-            "Osko — macOS 系统硬件与历史负载诊断\n\n\
-             用法:\n  \
-               osko status [--json] [--lang en|zh]                 查看后台服务与当前硬件、负载概况\n  \
-               osko why [--hours 24] [--json] [--lang en|zh]       查看近期异常、主要进程与内存增长\n  \
-               osko top [--by cpu|mem|wakeups] [--limit 15] [--json]\n  \
-               osko leaks [--hours 6] [--limit 15] [--json]        查看内存净增长排行\n  \
-               osko dev [--json] [--lang en|zh]                    查看活跃本地服务与监听端口\n  \
-               osko energy [--days 30] [--tariff 0.55] [--json]    查看永久累计日/月耗电与电费账单"
+            "Osko {VERSION} — Windows 与 macOS 硬件监测和历史负载诊断\n\n\
+             用法: osko <命令> [--json] [--lang en|zh]\n  \
+               osko status                                 查看后台服务与当前硬件、负载概况\n  \
+               osko why [--hours 24]                       查看近期异常、主要进程与内存增长\n  \
+               osko why --at <YYYY-MM-DDTHH:MM[:SS]|Unix>  按本地时间或 Unix 秒回放\n  \
+               osko mark [--note <备注>]                   保存最近现场（备注最多 200 字符）\n  \
+               osko incidents [--hours 24]                 查看聚合异常与手动标记\n  \
+               osko app [名称] [--days 7]                  查看应用与项目画像\n  \
+               osko report [--days 7 | --month YYYY-MM | --year YYYY]  按本地日历出报告\n  \
+               osko top [--by cpu|mem|wakeups] [--limit 15]\n  \
+               osko leaks [--hours 6] [--limit 15]         查看内存净增长排行\n  \
+               osko dev                                    查看活跃本地服务与监听端口\n  \
+               osko energy [--days 30] [--tariff 0.55] [--breakdown]  查看能耗、空闲/活跃拆分与估算电费\n  \
+               osko --version | --help"
         ),
     }
+}
+
+fn fmt_time(ts: i64) -> String {
+    osko_core::format_local_time(ts).unwrap_or_else(|_| ts.to_string())
+}
+
+fn fmt_pct(pct: Option<f64>) -> String {
+    pct.map_or_else(|| "—".into(), |p| format!("{p:.1}%"))
+}
+
+fn fmt_wakeups(g: &AppGroup) -> String {
+    if g.processes.iter().any(|p| p.wakeups_per_sec.is_some()) {
+        format!("{:.0}/s", g.wakeups_per_sec)
+    } else {
+        "—".into()
+    }
+}
+
+fn fmt_io(read: Option<f64>, write: Option<f64>, lang: Lang) -> String {
+    let unknown = lang.t("unknown", "未知");
+    if read.is_none() && write.is_none() {
+        return unknown.into();
+    }
+    format!(
+        "{} {} {} {}",
+        lang.t("R", "读"),
+        read.map(fmt_rate).as_deref().unwrap_or(unknown),
+        lang.t("W", "写"),
+        write.map(fmt_rate).as_deref().unwrap_or(unknown)
+    )
+}
+
+fn print_memory(h: &HostTelemetry, lang: Lang) {
+    let used = fmt_bytes(h.mem_used);
+    let physical = fmt_bytes(h.mem_physical);
+    let memory = lang.t("Memory", "内存");
+    if cfg!(windows) || h.commit_bytes.is_some() {
+        let unknown = lang.t("unknown", "未知");
+        let pagefile = if h.pagefile_available == Some(true) {
+            format!("{} / {}", fmt_bytes(h.swap_used), fmt_bytes(h.swap_total))
+        } else {
+            unknown.into()
+        };
+        println!(
+            "{memory}: {used} / {physical}  {}: {pagefile}  {}: {} / {}  {}: {}",
+            lang.t("Pagefile", "分页文件"),
+            lang.t("Commit", "提交量"),
+            h.commit_bytes.map(fmt_bytes).as_deref().unwrap_or(unknown),
+            h.commit_limit_bytes
+                .map(fmt_bytes)
+                .as_deref()
+                .unwrap_or(unknown),
+            lang.t("Pages in/s", "调入页/秒"),
+            h.pages_in_per_sec
+                .map(|p| format!("{p:.1}"))
+                .as_deref()
+                .unwrap_or(unknown)
+        );
+    } else {
+        println!(
+            "{memory}: {used} / {physical} (App {} · {} {} · {} {})  Swap {}",
+            fmt_bytes(h.mem_app),
+            lang.t("Wired", "联动"),
+            fmt_bytes(h.mem_wired),
+            lang.t("Compressed", "压缩"),
+            fmt_bytes(h.mem_compressed),
+            if h.pagefile_available == Some(true) {
+                fmt_bytes(h.swap_used)
+            } else {
+                lang.t("unknown", "未知").into()
+            }
+        );
+    }
+}
+
+fn print_storage(h: &HostTelemetry, ssd_temp: &str, lang: Lang) {
+    let physical = h.physical_disk_available == Some(true);
+    println!(
+        "{}: {} / {} ({} {} · SSD {ssd_temp})  {}: {}",
+        lang.t("Disk", "硬盘"),
+        fmt_bytes(h.disk_used_bytes),
+        fmt_bytes(h.disk_total_bytes),
+        lang.t("free", "剩余"),
+        fmt_bytes(h.disk_avail_bytes),
+        lang.t("Physical I/O", "物理 I/O"),
+        fmt_io(
+            physical.then_some(h.disk_read_bps),
+            physical.then_some(h.disk_write_bps),
+            lang
+        )
+    );
+    println!(
+        "{}: {}  {}: {}",
+        lang.t("Process logical I/O", "进程逻辑 I/O"),
+        fmt_io(h.logical_read_bps, h.logical_write_bps, lang),
+        lang.t("Since last input", "距上次输入"),
+        h.idle_secs
+            .map(fmt_duration)
+            .as_deref()
+            .unwrap_or(lang.t("unknown", "未知"))
+    );
 }
 
 fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
@@ -573,7 +776,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 hw.os_version
             );
             println!(
-                "oskod v{} (PID {}, uptime {}, self CPU {:.1}%, mem {})",
+                "oskod v{} (PID {}, uptime {}, self CPU {:.1}% [100% = one core], mem {})",
                 d.version,
                 d.pid,
                 fmt_duration(d.uptime_secs),
@@ -601,7 +804,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 hw.os_version
             );
             println!(
-                "oskod v{} (PID {}, 运行 {}, 自身 CPU {:.1}%, 内存 {})",
+                "oskod v{} (PID {}, 运行 {}, 自身 CPU {:.1}% [单核 100%], 内存 {})",
                 d.version,
                 d.pid,
                 fmt_duration(d.uptime_secs),
@@ -669,21 +872,27 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
         .map(|t| format!("{t:.1}°C"))
         .unwrap_or_else(|| "—".into());
 
+    let load = if cfg!(windows) {
+        String::new()
+    } else {
+        format!(
+            "  Load {:.2} / {:.2} / {:.2}",
+            h.load_1m, h.load_5m, h.load_15m
+        )
+    };
+    println!(
+        "{}: {:5.1}% ({} {:.1}% · {} {:.1}%){load}  {} {cpu_temp}",
+        lang.t("Host CPU", "整机 CPU"),
+        h.cpu_total,
+        lang.t("User", "用户"),
+        h.cpu_user,
+        lang.t("Sys", "系统"),
+        h.cpu_system,
+        lang.t("Temp", "温度")
+    );
+    print_memory(h, lang);
     match lang {
         Lang::En => {
-            println!(
-                "CPU:    {:5.1}% (User {:.1}% · Sys {:.1}%)  Load {:.2} / {:.2} / {:.2}  Temp {cpu_temp}",
-                h.cpu_total, h.cpu_user, h.cpu_system, h.load_1m, h.load_5m, h.load_15m
-            );
-            println!(
-                "Memory: {} / {} (App {} · Wired {} · Comp {})  Swap {}",
-                fmt_bytes(h.mem_used),
-                fmt_bytes(h.mem_physical),
-                fmt_bytes(h.mem_app),
-                fmt_bytes(h.mem_wired),
-                fmt_bytes(h.mem_compressed),
-                fmt_bytes(h.swap_used)
-            );
             println!("GPU:    {gpu_label}{gpu_str} (Temp {gpu_temp})  Fans: {fans_str}");
             let adapter_str = if h.external_power == Some(false) {
                 "Battery".into()
@@ -705,14 +914,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 })
                 .unwrap_or_else(|| "—".into());
             println!("Power:  {power_str} ({adapter_str})  Battery: {batt_str}{energy_suffix_en}");
-            println!(
-                "Disk:   {} / {} ({} free · SSD {ssd_temp})  Live R {} W {}",
-                fmt_bytes(h.disk_used_bytes),
-                fmt_bytes(h.disk_total_bytes),
-                fmt_bytes(h.disk_avail_bytes),
-                fmt_rate(h.disk_read_bps),
-                fmt_rate(h.disk_write_bps)
-            );
+            print_storage(h, &ssd_temp, lang);
             println!(
                 "Net:    {} ({})  Live ↓{} ↑{}  Since Boot ↓{} ↑{}",
                 h.net_interface.as_deref().unwrap_or("—"),
@@ -731,19 +933,6 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
             );
         }
         Lang::Zh => {
-            println!(
-                "CPU:   {:5.1}% (用户 {:.1}% · 系统 {:.1}%)  Load {:.2} / {:.2} / {:.2}  温度 {cpu_temp}",
-                h.cpu_total, h.cpu_user, h.cpu_system, h.load_1m, h.load_5m, h.load_15m
-            );
-            println!(
-                "内存:  {} / {} (App {} · 联动 {} · 压缩 {})  Swap {}",
-                fmt_bytes(h.mem_used),
-                fmt_bytes(h.mem_physical),
-                fmt_bytes(h.mem_app),
-                fmt_bytes(h.mem_wired),
-                fmt_bytes(h.mem_compressed),
-                fmt_bytes(h.swap_used)
-            );
             println!("GPU:   {gpu_label}{gpu_str} (温度 {gpu_temp})  风扇: {fans_str}");
             let adapter_str = if h.external_power == Some(false) {
                 "电池".into()
@@ -765,14 +954,7 @@ fn cmd_status(json_mode: bool, lang: Lang) -> Result<()> {
                 })
                 .unwrap_or_else(|| "—".into());
             println!("电源:  {power_str} ({adapter_str})  电池: {batt_str}{energy_suffix_zh}");
-            println!(
-                "硬盘:  {} / {} (剩余 {} · SSD {ssd_temp})  实时 ↓{} ↑{}",
-                fmt_bytes(h.disk_used_bytes),
-                fmt_bytes(h.disk_total_bytes),
-                fmt_bytes(h.disk_avail_bytes),
-                fmt_rate(h.disk_read_bps),
-                fmt_rate(h.disk_write_bps)
-            );
+            print_storage(h, &ssd_temp, lang);
             println!(
                 "网络:  {} ({})  实时 ↓{} ↑{}  开机累计 ↓{} ↑{}",
                 h.net_interface.as_deref().unwrap_or("—"),
@@ -832,8 +1014,15 @@ fn cmd_why(hours: i64, json_mode: bool, lang: Lang) -> Result<()> {
         }
         for inc in &incidents {
             let ago = fmt_duration((now - inc.end_ts).max(0) as u64);
-            let title = lang.incident_title(inc);
-            let summary = lang.incident_summary(inc);
+            let details: serde_json::Value =
+                serde_json::from_str(&inc.details_json).unwrap_or_default();
+            let title = lang.incident_title(
+                &inc.kind,
+                details["scope"].as_str(),
+                inc.peak_value,
+                &inc.title,
+            );
+            let summary = lang.incident_summary(inc, &details);
             match lang {
                 Lang::En => println!(
                     "  [{:<8}] {:<24} {} ({} ago)",
@@ -861,23 +1050,17 @@ fn cmd_why(hours: i64, json_mode: bool, lang: Lang) -> Result<()> {
                 "=== 当前 30s 平均高占用 Top 5 ==="
             )
         );
+        println!("{}", lang.app_cpu());
         for g in snap.groups.iter().take(5) {
-            match lang {
-                Lang::En => println!(
-                    "  {:<24} CPU {:6.1}%  Mem {:>10}  Wakeups {:6.0}/s",
-                    g.name,
-                    g.cpu_30s,
-                    fmt_bytes(g.mem_bytes),
-                    g.wakeups_per_sec
-                ),
-                Lang::Zh => println!(
-                    "  {:<24} CPU {:6.1}%  内存 {:>10}  唤醒 {:6.0}/s",
-                    g.name,
-                    g.cpu_30s,
-                    fmt_bytes(g.mem_bytes),
-                    g.wakeups_per_sec
-                ),
-            }
+            println!(
+                "  {:<24} CPU {:6.1}%  {} {:>10}  {} {:>8}",
+                g.name,
+                g.cpu_30s,
+                lang.t("Mem", "内存"),
+                fmt_bytes(g.mem_bytes),
+                lang.t("Wakeups", "唤醒"),
+                fmt_wakeups(g)
+            );
         }
     }
 
@@ -935,16 +1118,18 @@ fn cmd_top(by: TopSort, limit: usize, json_mode: bool, lang: Lang) -> Result<()>
         return Ok(());
     }
 
+    println!("{}", lang.app_cpu());
     println!(
-        "{:<26} {:>9} {:>11} {:>10} {:>6}  {}",
+        "{:<26} {:>9} {:>11} {:>10} {:>6}  {:<28} {}",
         lang.t("App", "应用"),
         "CPU(30s)",
         lang.t("Memory", "内存"),
-        lang.t("Wake/s", "唤醒/s"),
+        lang.t("Wakeups", "唤醒"),
         lang.t("Procs", "进程"),
+        lang.t("Process logical I/O", "进程逻辑 I/O"),
         lang.t("Ports", "端口")
     );
-    println!("{}", "─".repeat(78));
+    println!("{}", "─".repeat(106));
     for g in &snap.groups {
         let ports = if g.listening_ports.is_empty() {
             String::new()
@@ -956,13 +1141,24 @@ fn cmd_top(by: TopSort, limit: usize, json_mode: bool, lang: Lang) -> Result<()>
                 .collect::<Vec<_>>()
                 .join(" ")
         };
+        let read = g
+            .processes
+            .iter()
+            .any(|p| p.disk_read_bps.is_some())
+            .then_some(g.disk_read_bps);
+        let write = g
+            .processes
+            .iter()
+            .any(|p| p.disk_write_bps.is_some())
+            .then_some(g.disk_write_bps);
         println!(
-            "{:<26} {:>8.1}% {:>11} {:>9.0}/s {:>6}  {}",
+            "{:<26} {:>8.1}% {:>11} {:>10} {:>6}  {:<28} {}",
             truncate_str(&g.name, 26),
             g.cpu_30s,
             fmt_bytes(g.mem_bytes),
-            g.wakeups_per_sec,
+            fmt_wakeups(g),
             g.process_count,
+            fmt_io(read, write, lang),
             ports
         );
     }
@@ -1067,134 +1263,6 @@ fn cmd_dev(json_mode: bool, lang: Lang) -> Result<()> {
     Ok(())
 }
 
-/// Estimates wall-plug energy (kWh) from measured core (CPU+GPU) Wh and active duration:
-/// assumes ~30W board/RAM/SSD/fan overhead and ~87% PSU efficiency.
-fn est_wall_kwh(core_wh: f64, active_secs: u64) -> f64 {
-    let board_wh = 30.0 * (active_secs as f64 / 3600.0);
-    ((core_wh + board_wh) / 0.87) / 1000.0
-}
-
-fn cmd_energy(days: usize, tariff: f64, json_mode: bool, lang: Lang) -> Result<()> {
-    let now = now_unix_ts();
-    let db = TelemetryDb::open_ro(&paths::db_path())?;
-    let ledger = db.query_energy_ledger(days, now)?;
-
-    if json_mode {
-        println!("{}", serde_json::to_string_pretty(&ledger)?);
-        return Ok(());
-    }
-
-    let today_wall = est_wall_kwh(ledger.today_wh, ledger.today_active_secs);
-    let month_wall = est_wall_kwh(ledger.month_wh, ledger.month_active_secs);
-    let year_wall = est_wall_kwh(ledger.year_wh, ledger.year_active_secs);
-    let total_wall = est_wall_kwh(ledger.all_time_wh, ledger.all_time_active_secs);
-
-    match lang {
-        Lang::En => {
-            println!("Permanent Energy Ledger (never expires · tariff ¥{tariff:.2}/kWh)");
-            println!("{}", "─".repeat(78));
-            println!(
-                "Today:    {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
-                ledger.today_wh,
-                today_wall,
-                today_wall * tariff,
-                fmt_duration(ledger.today_active_secs)
-            );
-            println!(
-                "Month:    {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
-                ledger.month_wh,
-                month_wall,
-                month_wall * tariff,
-                fmt_duration(ledger.month_active_secs)
-            );
-            println!(
-                "Year:     {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · active {}",
-                ledger.year_wh,
-                year_wall,
-                year_wall * tariff,
-                fmt_duration(ledger.year_active_secs)
-            );
-            println!(
-                "All-Time: {:7.1} Wh core · est. wall {:.3} kWh (¥{:.2}) · peak {}",
-                ledger.all_time_wh,
-                total_wall,
-                total_wall * tariff,
-                ledger
-                    .peak_power_watts
-                    .map(|w| format!("{w:.1} W"))
-                    .unwrap_or_else(|| "—".into())
-            );
-        }
-        Lang::Zh => {
-            println!("永久能耗与电费账单（永不过期 · 电价 ¥{tariff:.2}/度）");
-            println!("{}", "─".repeat(78));
-            println!(
-                "今日累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
-                ledger.today_wh,
-                today_wall,
-                today_wall * tariff,
-                fmt_duration(ledger.today_active_secs)
-            );
-            println!(
-                "本月累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
-                ledger.month_wh,
-                month_wall,
-                month_wall * tariff,
-                fmt_duration(ledger.month_active_secs)
-            );
-            println!(
-                "今年累计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 记录时长 {}",
-                ledger.year_wh,
-                year_wall,
-                year_wall * tariff,
-                fmt_duration(ledger.year_active_secs)
-            );
-            println!(
-                "历史总计: {:7.1} Wh 核心 · 估算墙插 {:.3} 度 (¥{:.2}) · 历史峰值 {}",
-                ledger.all_time_wh,
-                total_wall,
-                total_wall * tariff,
-                ledger
-                    .peak_power_watts
-                    .map(|w| format!("{w:.1} W"))
-                    .unwrap_or_else(|| "—".into())
-            );
-        }
-    }
-
-    if !ledger.daily.is_empty() {
-        println!();
-        println!(
-            "{:<12} {:>10} {:>10} {:>10} {:>9} {:>10}",
-            lang.t("Date", "日期"),
-            lang.t("Active", "时长"),
-            lang.t("Core Wh", "核心Wh"),
-            lang.t("Wall kWh", "墙插度"),
-            lang.t("Cost", "估算电费"),
-            lang.t("Peak W", "峰值瓦数")
-        );
-        println!("{}", "─".repeat(68));
-        for d in ledger.daily.iter().rev() {
-            let wall = est_wall_kwh(d.energy_wh, d.active_secs);
-            let peak = d
-                .power_peak_w
-                .map(|w| format!("{w:.1} W"))
-                .unwrap_or_else(|| "—".into());
-            println!(
-                "{:<12} {:>10} {:>10.1} {:>10.3} {:>8.2}¥ {:>10}",
-                d.day,
-                fmt_duration(d.active_secs),
-                d.energy_wh,
-                wall,
-                wall * tariff,
-                peak
-            );
-        }
-    }
-
-    Ok(())
-}
-
 fn truncate_str(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -1238,6 +1306,140 @@ mod tests {
         assert!(parse_cli_args(&s(&["top", "--by", "--json"]), Lang::En).is_err());
         assert!(parse_cli_args(&s(&["top", "--by", "bogus"]), Lang::En).is_err());
         assert!(parse_cli_args(&s(&["status", "--unknown"]), Lang::En).is_err());
+    }
+
+    #[test]
+    fn parse_replay_mark_and_incidents() {
+        let parse = |args: &[&str]| parse_cli_args(&s(args), Lang::En).unwrap().action;
+        for stamp in ["2024-02-29T12:34", "2024-02-29T12:34:56", "1709200000"] {
+            let ts = osko_core::parse_local_time(stamp).unwrap();
+            assert_eq!(parse(&["why", "--at", stamp]), CliAction::Replay { ts });
+        }
+        assert_eq!(
+            parse(&["--at=1709200000", "why"]),
+            CliAction::Replay { ts: 1709200000 }
+        );
+        assert_eq!(
+            parse(&["mark"]),
+            CliAction::Mark {
+                note: String::new()
+            }
+        );
+        assert_eq!(
+            parse(&["mark", "--note", "编译 卡顿"]),
+            CliAction::Mark {
+                note: "编译 卡顿".into()
+            }
+        );
+        assert_eq!(
+            parse(&["incidents", "--hours=72"]),
+            CliAction::Incidents { hours: 72 }
+        );
+    }
+
+    #[test]
+    fn parse_reports_profiles_energy_and_version() {
+        let parse = |args: &[&str]| parse_cli_args(&s(args), Lang::En).unwrap().action;
+        assert_eq!(parse(&["-V"]), CliAction::Version);
+        assert_eq!(parse(&["--version", "--json"]), CliAction::Version);
+        assert_eq!(
+            parse(&["app"]),
+            CliAction::App {
+                name: None,
+                days: 7
+            }
+        );
+        assert_eq!(
+            parse(&["--days=14", "app", "Visual Studio"]),
+            CliAction::App {
+                name: Some("Visual Studio".into()),
+                days: 14,
+            }
+        );
+        assert_eq!(
+            parse(&["report", "--days", "31"]),
+            CliAction::Report {
+                period: ReportPeriod::Days(31)
+            }
+        );
+        assert_eq!(
+            parse(&["report", "--year=2025"]),
+            CliAction::Report {
+                period: ReportPeriod::Calendar {
+                    from: osko_core::parse_local_time("2025-01-01T00:00").unwrap(),
+                    end: osko_core::parse_local_time("2026-01-01T00:00").unwrap(),
+                },
+            }
+        );
+        let parsed = parse_cli_args(
+            &s(&["--lang=zh", "report", "--month", "2024-12", "--json"]),
+            Lang::En,
+        )
+        .unwrap();
+        assert_eq!(parsed.lang, Lang::Zh);
+        assert!(parsed.json);
+        assert_eq!(
+            parsed.action,
+            CliAction::Report {
+                period: ReportPeriod::Calendar {
+                    from: osko_core::parse_local_time("2024-12-01T00:00").unwrap(),
+                    end: osko_core::parse_local_time("2025-01-01T00:00").unwrap(),
+                },
+            }
+        );
+        assert_eq!(
+            parse(&["energy", "--tariff=0", "--days", "14", "--breakdown"]),
+            CliAction::Energy {
+                days: 14,
+                tariff: 0.0,
+                breakdown: true
+            }
+        );
+    }
+
+    #[test]
+    fn reject_ambiguous_periods_and_misplaced_options() {
+        let bad: &[&[&str]] = &[
+            &["why", "--at", "2025-02-29T10:00"],
+            &["why", "--at", "--json"],
+            &["why", "--at=123", "--hours=2"],
+            &["mark", "--note="],
+            &["mark", "--version"],
+            &["mark", "--note", "--json"],
+            &["incidents", "--at=123"],
+            &["app", "a", "b"],
+            &["app", "--days=0"],
+            &["app", "--month=2026-01"],
+            &["status", "--days=1"],
+            &["report", "--days=1", "--year=2026"],
+            &["report", "--month=2026-01", "--year=2026"],
+            &["report", "--month=2026-13"],
+            &["report", "--month=2026-00"],
+            &["report", "--month=2026-1"],
+            &["report", "--year=2026-01"],
+            &["report", "--year=二6"],
+            &["report", "--year=202x"],
+            &["report", "--breakdown"],
+            &["report", "--days=1", "--days=2"],
+            &["energy", "--breakdown=true"],
+            &["energy", "--note=why"],
+            &["top", "--tariff=1"],
+        ];
+        for args in bad {
+            assert!(parse_cli_args(&s(args), Lang::En).is_err(), "{args:?}");
+        }
+        let long_note = "字".repeat(201);
+        assert!(parse_cli_args(&s(&["mark", "--note", &long_note]), Lang::En).is_err());
+    }
+
+    #[test]
+    fn metrics_distinguish_unknown_zero_and_cpu_scope() {
+        assert_eq!(fmt_io(None, None, Lang::Zh), "未知");
+        assert_ne!(fmt_io(Some(0.0), Some(0.0), Lang::Zh), "未知");
+        let title = |scope| Lang::Zh.incident_title("cpu_spike", scope, 80.0, "CPU");
+        assert!(title(Some("app")).contains("单核"));
+        assert!(title(Some("host")).contains("整机"));
+        assert!(title(None).contains("未知"));
     }
 
     #[test]

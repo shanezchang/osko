@@ -1,9 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod events;
+
+use osko_core::db::profiles::Profile;
+use osko_core::db::recorder::{Episode, Replay};
 use osko_core::db::TelemetryDb;
 use osko_core::ipc;
 use osko_core::models::{
-    EnergyLedger, IncidentRecord, IpcRequest, IpcResponse, LiveSnapshot, MemoryGrowthEntry,
+    EnergyLedger, IpcRequest, IpcResponse, LiveSnapshot, MemoryGrowthEntry,
     RangeAppSummary, TimelinePoint, WindowTotals,
 };
 use osko_core::paths;
@@ -14,7 +18,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 #[derive(Debug, Serialize)]
 struct TimelineBundle {
@@ -134,22 +138,56 @@ async fn get_memory_growth(
 }
 
 #[tauri::command]
-async fn get_incidents(hours: f64, limit: Option<i64>) -> Result<Vec<IncidentRecord>, String> {
+async fn get_energy_ledger(days: Option<usize>) -> Result<EnergyLedger, String> {
     run_blocking(move || {
         let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-        let since_ts = now_unix_ts() - ((hours.clamp(1.0, 24.0 * 30.0)) * 3600.0) as i64;
-        db.query_recent_incidents(since_ts, limit.unwrap_or(40).clamp(1, 200))
+        db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts())
             .map_err(|e| e.to_string())
     })
     .await
 }
 
 #[tauri::command]
-async fn get_energy_ledger(days: Option<usize>) -> Result<EnergyLedger, String> {
+async fn get_profiles(days: i64) -> Result<Vec<Profile>, String> {
     run_blocking(move || {
         let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-        db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts())
+        let now = now_unix_ts();
+        db.query_profiles(now - days.clamp(1, 365) * 86400, now)
             .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_episodes(days: i64) -> Result<Vec<Episode>, String> {
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+        let now = now_unix_ts();
+        db.query_episodes(now - days.clamp(1, 365) * 86400, now)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn replay_at(ts: i64) -> Result<Replay, String> {
+    if !(0..=now_unix_ts()).contains(&ts) {
+        return Err("Choose a time in the past".into());
+    }
+    run_blocking(move || {
+        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+        db.replay_at(ts).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn mark_recent(note: String) -> Result<i64, String> {
+    run_blocking(move || {
+        let now = now_unix_ts();
+        osko_core::db::recorder::save_bookmark(&paths::db_path(), now, &note)
+            .map_err(|e| e.to_string())?;
+        Ok(now)
     })
     .await
 }
@@ -322,13 +360,13 @@ async fn start_daemon() -> Result<String, String> {
                 candidates.push(dir.join("bin").join("oskod.exe"));
                 candidates.push(dir.join("oskod.exe"));
             }
-            candidates.push(paths::install_root_dir().join("bin").join("oskod.exe"));
+            // Never launch a different, installed collector against an isolated preview database.
+            if paths::data_dir() == paths::install_root_dir() {
+                candidates.push(paths::install_root_dir().join("bin").join("oskod.exe"));
+            }
 
             let Some(bin) = candidates.into_iter().find(|p| p.is_file()) else {
-                return Err(format!(
-                    "oskod.exe not found next to app or at {}. Run install-daemon.ps1 first.",
-                    paths::install_root_dir().join("bin").join("oskod.exe").display()
-                ));
+                return Err("Collector not found. Restart the preview launcher or install the matching daemon.".into());
             };
             Command::new(&bin)
                 .creation_flags(CREATE_NO_WINDOW)
@@ -370,6 +408,7 @@ fn show_main_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
+        let _ = win.emit("osko-visibility", true);
         let _ = win.set_focus();
     }
 }
@@ -377,9 +416,15 @@ fn show_main_window(app: &tauri::AppHandle) {
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            if std::env::var_os("OSKO_PREVIEW").is_some()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                window.set_title(concat!("Osko ", env!("CARGO_PKG_VERSION"), " · Preview"))?;
+            }
             let show_i = MenuItem::with_id(app, "show", "Open Osko", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit Osko", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            let mark_i = MenuItem::with_id(app, "mark", "Record last 5 min / 记录刚才", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &mark_i, &quit_i])?;
 
             let mut builder = TrayIconBuilder::with_id("osko-tray")
                 .menu(&menu)
@@ -387,6 +432,14 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
+                    "mark" => {
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let result = mark_recent(String::new()).await;
+                            show_main_window(&handle);
+                            let _ = handle.emit("osko-bookmark", result);
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -409,16 +462,27 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                if std::env::var_os("OSKO_PREVIEW").is_some() {
+                    window.app_handle().exit(0);
+                } else if window.hide().is_ok() {
+                    let _ = window.emit("osko-visibility", false);
+                    api.prevent_close();
+                }
+            } else if let WindowEvent::Resized(_) = event {
+                let visible = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+                let _ = window.emit("osko-visibility", visible);
             }
         })
         .invoke_handler(tauri::generate_handler![
+            events::get_system_events,
+            get_profiles,
+            get_episodes,
+            replay_at,
+            mark_recent,
             get_live_snapshot,
             get_timeline,
             get_window_apps,
             get_memory_growth,
-            get_incidents,
             get_energy_ledger,
             get_cmdlines,
             terminate_process,

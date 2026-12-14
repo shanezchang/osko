@@ -4,7 +4,7 @@
 
 # Osko
 
-**Persistent Apple Silicon telemetry, hardware vitals, and historical load diagnostics for macOS 26+.**
+**A local flight recorder for Windows and Apple Silicon Macs. Revisit a slowdown, compare app usage and understand energy costs without a cloud service.**
 
 [![Website](https://img.shields.io/badge/Website-osko--mac.vercel.app-0B6E58?style=flat-square)](https://osko-mac.vercel.app)
 [![Release](https://img.shields.io/github/v/release/shanezchang/osko?style=flat-square&color=E04322&label=Release)](https://github.com/shanezchang/osko/releases/latest)
@@ -46,7 +46,7 @@ Activity Monitor only shows what is happening *after* you open it. **Osko** sepa
   <tr>
     <td width="50%" valign="top">
       <strong>24/7 Background Recording</strong><br />
-      Unprivileged Rust LaunchAgent consuming <code>~8–16 MB</code> RAM and <code>&lt;0.5%</code> idle CPU. Automatically rolls up 3 SQLite WAL tiers: 5s hot (25m), 1m (48h), and 1h (30d).
+      The Rust collector writes local SQLite WAL history: system samples every 2–5s (25m), minutes (48h), then permanent hourly summaries, daily bills, saved scenes and incidents.
     </td>
     <td width="50%" valign="top">
       <strong>Native macOS 26 Liquid Glass</strong><br />
@@ -181,6 +181,11 @@ Osko also supports **Windows 10/11 (x64)** via a native Rust daemon (`oskod.exe`
 - **Build from Source**:
 
 ```powershell
+# Isolated preview (PowerShell 7.4+): no install, no scheduled task, no production DB.
+# Omit -Build after building once. Close the preview window to stop its collector.
+# Preview history lives under daemon/target/preview and is removed by cargo clean.
+pwsh -File .\scripts\windows\preview.ps1 -Build
+
 # Install & start 24/7 user-level scheduled task (no admin required) + CLI
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\install-daemon.ps1
 
@@ -203,7 +208,12 @@ osko why                    # Last 24h incidents, top consumers, and 1h memory g
 osko top --by mem           # Live top 15 app groups (--by cpu|mem|wakeups)
 osko leaks --hours 6        # Rank sustained net memory growth over the last 6 hours
 osko dev                    # Active local dev services, listening ports & working directories
-osko energy --tariff 0.55   # Permanent daily/monthly/all-time energy & cost ledger
+osko energy --breakdown --tariff 0.55  # Component readings, coverage and cost
+osko mark --note "Video export stutter" # Save up to five minutes of recent samples
+osko why --at 2026-12-14T10:00:00       # Local wall-clock time or Unix seconds
+osko incidents --hours 24   # Clustered events and bookmarks
+osko app --days 7           # Observed applications and developer directories
+osko report --month 2026-12 # Also accepts --year YYYY or --days N
 ```
 
 Every subcommand supports `--json` for scripting and `--lang zh` (or `OSKO_LANG=zh`) for Simplified Chinese output.
@@ -234,11 +244,11 @@ Procs:  614 tracked (482 native · 132 ps fallback · 41.2 ms)
 ```mermaid
 flowchart LR
     K["macOS Kernel & Sensors\nMach · IOKit · AppleSMC · libproc"] --> D["oskod\nRust + C FFI LaunchAgent\n~9 MB RAM · <0.5% CPU"]
-    D -->|3-tier WAL rollups| DB[("telemetry.sqlite\nhot 5s · min 1m · hour 1h\n+ incidents 14d")]
+    D -->|3-tier WAL rollups| DB[("telemetry.sqlite\nhot 2–5s · min 1m · hour 1h\npermanent hours, energy and events")]
     D -->|Live snapshots| SOCK(["Unix Socket\noskod.sock"])
     DB -->|Read-only| APP["Osko.app\nmacOS 26 SwiftUI Liquid Glass\n+ AppKit NSStatusBar"]
     SOCK --> APP
-    DB -->|Read-only| CLI["osko CLI\nstatus · why · top · leaks · dev"]
+    DB <-->|Read history / save bookmarks| CLI["osko CLI\nstatus · why · incidents · mark · app · report · energy"]
     SOCK --> CLI
 ```
 

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { usePolling } from '../usePolling';
 import { api } from '../api';
 import { SparkChart } from '../components/SparkChart';
 import { fmtBytes, fmtRate, fmtTemp, fmtTime, fmtWatts, t } from '../i18n';
@@ -6,6 +7,8 @@ import type { Lang, RangeAppSummary, TimelineBundle } from '../types';
 
 interface Props {
   lang: Lang;
+  refreshTick: number;
+  onReplay: (ts: number) => void;
 }
 
 const RANGES = [
@@ -16,32 +19,24 @@ const RANGES = [
   { label: '7d', hours: 168 },
 ];
 
-export const TimelineView: React.FC<Props> = ({ lang }) => {
+export const TimelineView: React.FC<Props> = ({ lang, refreshTick, onReplay }) => {
   const [hours, setHours] = useState(1);
   const [bundle, setBundle] = useState<TimelineBundle | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [brushTs, setBrushTs] = useState<[number, number] | null>(null);
   const [brushedApps, setBrushedApps] = useState<RangeAppSummary[] | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    let seq = 0;
-    const load = () => {
-      const reqId = ++seq;
-      api
-        .getTimeline(hours, 240)
-        .then((res) => {
-          if (active && reqId === seq) setBundle(res);
-        })
-        .catch(() => {});
-    };
-    load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [hours]);
+  const request = React.useRef(0);
+  const [error, setError] = useState('');
+  usePolling(useCallback(async () => {
+    const id = ++request.current;
+    try {
+      const data = await api.getTimeline(hours, 240);
+      if (request.current === id) { setBundle(data); setError(''); }
+    } catch (e) {
+      if (request.current === id) setError(String(e));
+    }
+  }, [hours, refreshTick]), 5000);
 
   useEffect(() => {
     if (!brushTs) {
@@ -49,14 +44,15 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
       return;
     }
     let cancelled = false;
-    api
-      .getWindowApps(brushTs[0], brushTs[1], 12)
-      .then((res) => {
-        if (!cancelled) setBrushedApps(res);
-      })
-      .catch(() => {});
+    setBrushedApps(null);
+    const timer = window.setTimeout(() => {
+      api.getWindowApps(brushTs[0], brushTs[1], 12)
+        .then((res) => { if (!cancelled) setBrushedApps(res); })
+        .catch((e) => { if (!cancelled) setError(String(e)); });
+    }, 120);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [brushTs]);
 
@@ -80,12 +76,20 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
   };
 
   const hovered = hoverIdx != null && pts[hoverIdx] ? pts[hoverIdx] : null;
+  const legacy = pts.some((p) => p.physical_disk_available == null || p.pagefile_available == null);
   const totals = bundle?.totals;
-  const appsToShow = brushTs && brushedApps ? brushedApps : (bundle?.top_apps ?? []);
+  const appsToShow = brushTs ? (brushedApps ?? []) : (bundle?.top_apps ?? []);
 
   return (
     <div className="space-y-4">
-      {/* Range Selector + Totals Strip */}
+      {error && <p role="alert" className="hint text-[var(--vermilion)]">{error}</p>}
+      <div className="flex items-center justify-between gap-3">
+        <p className="hint">{t(lang, 'Drag or Shift + arrows to select. Application CPU uses 100% per core.', '拖动或用 Shift + 方向键框选。应用 CPU 按单核 100% 计。')}
+          {legacy && t(lang, ' Legacy samples excluded from page file and physical disk curves.', ' 分页文件与物理盘曲线不混入旧版估算。')}</p>
+        <button className="action" disabled={pts.length === 0} onClick={() => onReplay(brushTs ? Math.floor((brushTs[0] + brushTs[1]) / 2) : bundle!.to_ts)}>
+          {brushTs ? t(lang, 'Replay selection', '回放选中区间') : t(lang, 'Replay latest', '回放最近现场')}
+        </button>
+      </div>
       <div className="panel p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1.5">
           {RANGES.map((r) => (
@@ -120,13 +124,13 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
 
         <div className="flex flex-wrap items-center gap-4 text-xs font-mono-num" style={{ color: 'var(--ink-secondary)' }}>
           <span>
-            {t(lang, 'Energy', '区间能耗')}: <strong>{totals ? `${totals.energy_wh.toFixed(1)} Wh` : '—'}</strong>
+            {t(lang, 'Full range', '全区间能耗')}: <strong>{totals && pts.some((p) => p.power_watts != null) ? `${totals.energy_wh.toFixed(1)} Wh` : '—'}</strong>
           </span>
           <span>
             {t(lang, 'Peak Power', '峰值功耗')}: <strong>{fmtWatts(totals?.peak_power_watts)}</strong>
           </span>
           <span>
-            {t(lang, 'Disk R/W', '磁盘读写')}: <strong>{totals ? `${fmtBytes(totals.disk_read_bytes)} / ${fmtBytes(totals.disk_write_bytes)}` : '—'}</strong>
+            {t(lang, 'Physical R/W', '物理盘读写')}: <strong>{totals && !legacy && pts.some((p) => p.physical_disk_available) ? `${fmtBytes(totals.disk_read_bytes)} / ${fmtBytes(totals.disk_write_bytes)}` : '—'}</strong>
           </span>
           <span>
             {t(lang, 'Net ↓/↑', '网络 ↓/↑')}: <strong>{totals ? `${fmtBytes(totals.net_in_bytes)} / ${fmtBytes(totals.net_out_bytes)}` : '—'}</strong>
@@ -174,9 +178,9 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
 
         <div className="panel p-3.5">
           <div className="flex justify-between text-xs mb-1.5">
-            <span className="font-semibold">{t(lang, 'Track 2 · Memory & Swap (GiB)', '轨道 2 · 内存与 Swap (GiB)')}</span>
+            <span className="font-semibold">{t(lang, 'Track 2 · Memory & page file (GiB)', '轨道 2 · 内存与分页文件 (GiB)')}</span>
             <span className="font-mono-num" style={{ color: 'var(--blue)' }}>
-              {hovered ? `${fmtBytes(hovered.mem_used)} · Swap ${fmtBytes(hovered.swap_used)}` : ''}
+              {hovered ? `${fmtBytes(hovered.mem_used)} · ${t(lang, 'Page file', '分页文件')} ${hovered.pagefile_available ? fmtBytes(hovered.swap_used) : '—'}` : ''}
             </span>
           </div>
           <SparkChart
@@ -188,7 +192,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
             onBrushChange={handleBrushIdx}
             series={[
               { label: 'Mem', values: pts.map((p) => p.mem_used / 1073741824), color: 'var(--blue)' },
-              { label: 'Swap', values: pts.map((p) => p.swap_used / 1073741824), color: 'var(--amber)', fill: false },
+              { label: 'Page file', values: pts.map((p) => p.pagefile_available ? p.swap_used / 1073741824 : null), color: 'var(--amber)', fill: false },
             ]}
           />
         </div>
@@ -209,7 +213,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
             onBrushChange={handleBrushIdx}
             series={[
               { label: 'Watts', values: pts.map((p) => p.power_watts ?? null), color: 'var(--vermilion)' },
-              { label: 'GPU °C', values: pts.map((p) => p.gpu_temp_c ?? null), color: 'var(--amber)', fill: false },
+              { label: 'GPU °C', values: pts.map((p) => p.gpu_temp_c ?? null), color: 'var(--blue)', fill: false },
             ]}
           />
         </div>
@@ -219,7 +223,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
             <span className="font-semibold">{t(lang, 'Track 4 · Disk & Network Throughput (MB/s)', '轨道 4 · 磁盘与网络吞吐 (MB/s)')}</span>
             <span className="font-mono-num" style={{ color: 'var(--ink-muted)' }}>
               {hovered
-                ? `Disk ${fmtRate(hovered.disk_read_bps + hovered.disk_write_bps)} · Net ${fmtRate(hovered.net_in_bps + hovered.net_out_bps)}`
+                ? `Disk ${hovered.physical_disk_available ? fmtRate(hovered.disk_read_bps + hovered.disk_write_bps) : '—'} · Net ${fmtRate(hovered.net_in_bps + hovered.net_out_bps)}`
                 : ''}
             </span>
           </div>
@@ -231,7 +235,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
             brushRange={brushIndices}
             onBrushChange={handleBrushIdx}
             series={[
-              { label: 'Disk', values: pts.map((p) => (p.disk_read_bps + p.disk_write_bps) / 1048576), color: 'var(--amber)' },
+              { label: 'Disk', values: pts.map((p) => p.physical_disk_available ? (p.disk_read_bps + p.disk_write_bps) / 1048576 : null), color: 'var(--amber)' },
               { label: 'Net', values: pts.map((p) => (p.net_in_bps + p.net_out_bps) / 1048576), color: 'var(--teal)', fill: false },
             ]}
           />
@@ -257,7 +261,7 @@ export const TimelineView: React.FC<Props> = ({ lang }) => {
                   <th className="py-1.5 font-medium">{t(lang, 'App', '应用')}</th>
                   <th className="py-1.5 text-right font-medium">CPU Avg / Peak</th>
                   <th className="py-1.5 text-right font-medium">{t(lang, 'Memory Peak', '内存峰值')}</th>
-                  <th className="py-1.5 text-right font-medium">{t(lang, 'Disk I/O', '磁盘流量')}</th>
+                  <th className="py-1.5 text-right font-medium">{t(lang, 'Logical I/O', '逻辑 I/O')}</th>
                 </tr>
               </thead>
               <tbody className="font-mono-num">

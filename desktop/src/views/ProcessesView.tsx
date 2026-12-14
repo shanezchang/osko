@@ -174,7 +174,7 @@ export const ProcessesView: React.FC<Props> = ({ lang, snapshot, connected, onRe
                 </div>
               )}
               <div className="flex items-center gap-4 mt-2 text-xs font-mono-num">
-                <span>CPU {selected.cpu_instant.toFixed(1)}%</span>
+                <span>CPU {selected.cpu_instant.toFixed(1)}% · {t(lang, '100% per core', '单核 100%')}</span>
                 <span>Mem {fmtBytes(selected.mem_bytes)}</span>
                 <span>{selected.process_count} {t(lang, 'procs', '子进程')}</span>
               </div>
