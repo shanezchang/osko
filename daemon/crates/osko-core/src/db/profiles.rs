@@ -124,7 +124,19 @@ struct Sample<'a> {
     mem: u64,
     bps: f64,
     executable: Option<&'a str>,
+    executables: Vec<&'a str>,
     package_version: Option<&'a str>,
+}
+
+fn eq_path(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
 }
 
 // WindowsApps paths include <name>_<version>_<arch>_<resource>_<publisher>.
@@ -195,16 +207,21 @@ fn snapshot<'a>(
             .or_else(|| group.key.strip_prefix("app:"))
             .and_then(msix)
             .map_or_else(|| (group.key.clone(), None), |(key, v)| (key, Some(v)));
-        let sample = out.entry(("app", key)).or_insert_with(|| Sample {
-            name: &group.name,
-            processes: Vec::with_capacity(group.processes.len()),
-            executable: if package_version.is_some() {
-                None
+        let sample = out.entry(("app", key)).or_insert_with(|| {
+            let executables = if package_version.is_some() {
+                Vec::new()
             } else {
-                version_source(group)
-            },
-            package_version,
-            ..Default::default()
+                version_candidates(group)
+            };
+            let executable = executables.first().copied();
+            Sample {
+                name: &group.name,
+                processes: Vec::with_capacity(group.processes.len()),
+                executable,
+                executables,
+                package_version,
+                ..Default::default()
+            }
         });
         // Old and new package processes can overlap during an update.
         if sample.package_version != package_version {
@@ -330,6 +347,7 @@ struct Entity {
 pub struct ProfileTracker {
     last_ts: Option<i64>,
     previous: HashMap<Identity, Vec<Process>>,
+    active_exe: HashMap<Identity, Arc<str>>,
     pending: BTreeMap<i64, HashMap<Identity, Batch>>,
     entities: HashMap<Identity, Entity>,
     compacted_until: Option<i64>,
@@ -378,6 +396,7 @@ impl ProfileTracker {
             && dt_secs <= 15.0
             && (dt_secs - wall as f64).abs() <= 2.0;
         let mut next = HashMap::with_capacity(groups.len() + services.len());
+        let mut next_exe = HashMap::with_capacity(self.active_exe.len());
         let samples = snapshot(groups, services);
         self.versions.poll(ts, &samples);
         for (key, sample) in samples {
@@ -392,11 +411,36 @@ impl ProfileTracker {
             let oldest = sample.processes.iter().map(|p| p.1).min().unwrap_or(0);
             let born = (oldest / 1_000_000) as i64;
             let start = valid && !continuous && oldest > 0 && (last..=ts).contains(&born);
-            let version = sample.package_version.map(Arc::<str>::from).or_else(|| {
-                sample
-                    .executable
-                    .and_then(|path| self.versions.get(path, ts, start))
-            });
+            let version = if let Some(pkg) = sample.package_version {
+                Some(Arc::<str>::from(pkg))
+            } else if let Some(prev) = continuous.then(|| self.active_exe.get(&key)).flatten() {
+                // Keep the version source pinned during a continuous session so
+                // short-lived helpers or sibling binaries (e.g. Docker Desktop
+                // spawning docker.exe, or WSL mixing msrdc.exe and wsl.exe) do
+                // not record spurious version flips.
+                let prev = prev.clone();
+                let resolved = if sample.executables.iter().any(|p| eq_path(p, &prev)) {
+                    self.versions.get(&prev, ts, false)
+                } else {
+                    None
+                };
+                next_exe.insert(key.clone(), prev);
+                resolved
+            } else {
+                let mut resolved = None;
+                for path in &sample.executables {
+                    if self.versions.is_known_missing(path, ts, start) {
+                        continue;
+                    }
+                    if let Some(v) = self.versions.get(path, ts, start) {
+                        next_exe.insert(key.clone(), Arc::<str>::from(*path));
+                        resolved = Some(v);
+                    }
+                    // Wait for the highest-priority pending candidate before falling back.
+                    break;
+                }
+                resolved
+            };
             if valid && (continuous || start) {
                 let age = if start {
                     ((ts - born) as f64 - (oldest % 1_000_000) as f64 / 1_000_000.0).max(0.0)
@@ -423,6 +467,7 @@ impl ProfileTracker {
             next.insert(key, sample.processes);
         }
         self.previous = next;
+        self.active_exe = next_exe;
         self.last_ts = Some(ts);
         // Keep the leading fraction of the new minute in memory; otherwise a
         // non-aligned sampling cadence would double the number of stored rows.
@@ -545,10 +590,13 @@ impl ProfileTracker {
 
 // Resolve metadata on one bounded worker, never on the collector thread. Both
 // positive and negative lookups are cached; a busy queue can retry next tick.
+type VersionEntry = (i64, bool, Option<Arc<str>>);
+
 #[derive(Default)]
 struct VersionCache {
     worker: Option<VersionWorker>,
-    entries: HashMap<Arc<str>, (i64, Option<Arc<str>>)>,
+    // (requested_ts, resolved, version)
+    entries: HashMap<Arc<str>, VersionEntry>,
 }
 
 struct VersionWorker {
@@ -579,9 +627,10 @@ impl VersionCache {
     fn poll(&mut self, ts: i64, samples: &HashMap<Identity, Sample<'_>>) {
         if let Some(worker) = &self.worker {
             for (path, requested, version) in worker.results.try_iter() {
-                if let Some((time, value)) = self.entries.get_mut(&path)
+                if let Some((time, resolved, value)) = self.entries.get_mut(&path)
                     && *time == requested
                 {
+                    *resolved = true;
                     *value = version;
                 }
             }
@@ -594,10 +643,17 @@ impl VersionCache {
                 .filter_map(|s| s.executable)
                 .collect::<std::collections::HashSet<_>>()
         });
-        self.entries.retain(|path, (time, _)| {
+        self.entries.retain(|path, (time, _, _)| {
             ts.saturating_sub(*time) < 1800
                 && live.as_ref().is_none_or(|set| set.contains(path.as_ref()))
         });
+    }
+
+    fn is_known_missing(&self, path: &str, ts: i64, restarted: bool) -> bool {
+        !restarted
+            && self.entries.get(path).is_some_and(|(time, resolved, value)| {
+                *resolved && value.is_none() && ts.saturating_sub(*time) < 900
+            })
     }
 
     fn get(&mut self, path: &str, ts: i64, restarted: bool) -> Option<Arc<str>> {
@@ -605,8 +661,8 @@ impl VersionCache {
             self.entries.remove(path);
         }
         let old = self.entries.get(path);
-        let value = old.and_then(|(_, v)| v.clone());
-        if old.is_some_and(|(time, _)| ts.saturating_sub(*time) < 900) {
+        let value = old.and_then(|(_, _, v)| v.clone());
+        if old.is_some_and(|(time, _, _)| ts.saturating_sub(*time) < 900) {
             return value;
         }
         if self.worker.is_none() {
@@ -620,38 +676,63 @@ impl VersionCache {
             .try_send((path.clone(), ts))
             .is_ok()
         {
-            self.entries.insert(path, (ts, value.clone()));
+            self.entries.insert(path, (ts, false, value.clone()));
         }
         value
     }
 }
 
-#[cfg(windows)]
-fn version_source(group: &AppGroup) -> Option<&str> {
-    use std::path::Path;
-    // bundle_path can be an install directory. Prefer the main executable,
-    // otherwise the oldest member rather than the CPU-sorted first process.
-    let path = group
+#[cfg(any(windows, test))]
+fn is_valid_windows_exe(path: &str) -> bool {
+    let p = path.as_bytes();
+    let has_drive = p.len() >= 3 && p[0].is_ascii_alphabetic() && p[1] == b':' && matches!(p[2], b'\\' | b'/');
+    has_drive
+        && !path.starts_with(r"\\")
+        && path
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|name| name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe"))
+}
+
+#[cfg(any(windows, test))]
+fn windows_version_candidates(group: &AppGroup) -> Vec<&str> {
+    // Prefer the shallowest executable in the install tree so nested CLI tools
+    // (e.g. resources\bin\docker.exe) do not outrank the top-level app binary
+    // (e.g. Docker Desktop.exe) solely by matching the folder name. Within the
+    // same depth, prefer a matching stem, then the oldest known start time.
+    let mut ranked: Vec<_> = group
         .processes
         .iter()
         .filter_map(|p| {
             let path = p.path.as_deref()?;
-            let matches = Path::new(path)
-                .file_stem()?
-                .to_str()?
-                .eq_ignore_ascii_case(&group.name);
-            Some((!matches, p.started_us, path))
+            if !is_valid_windows_exe(path) {
+                return None;
+            }
+            let file_name = path.rsplit(['\\', '/']).next()?;
+            let stem = &file_name[..file_name.len() - 4];
+            let matches = stem.eq_ignore_ascii_case(&group.name);
+            let depth = path.split(['\\', '/']).filter(|s| !s.is_empty()).count();
+            Some((depth, !matches, p.started_us == 0, p.started_us, path))
         })
-        .min()
-        .map(|(_, _, path)| path)
-        .or(group.bundle_path.as_deref())?;
-    (Path::new(path).is_absolute()
-        && !path.starts_with(r"\\")
-        && Path::new(path)
-            .extension()?
-            .to_str()?
-            .eq_ignore_ascii_case("exe"))
-    .then_some(path)
+        .collect();
+    ranked.sort_unstable();
+    let mut out: Vec<&str> = Vec::with_capacity(ranked.len());
+    for (_, _, _, _, path) in ranked {
+        if !out.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+            out.push(path);
+        }
+    }
+    if out.is_empty()
+        && let Some(bundle) = group.bundle_path.as_deref().filter(|p| is_valid_windows_exe(p))
+    {
+        out.push(bundle);
+    }
+    out
+}
+
+#[cfg(windows)]
+fn version_candidates(group: &AppGroup) -> Vec<&str> {
+    windows_version_candidates(group)
 }
 
 #[cfg(windows)]
@@ -712,11 +793,13 @@ fn read_version(path: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn version_source(group: &AppGroup) -> Option<&str> {
+fn version_candidates(group: &AppGroup) -> Vec<&str> {
     group
         .bundle_path
         .as_deref()
         .filter(|p| p.starts_with('/') && p.ends_with(".app"))
+        .into_iter()
+        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -780,8 +863,8 @@ fn read_version(path: &str) -> Option<String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn version_source(_: &AppGroup) -> Option<&str> {
-    None
+fn version_candidates(_: &AppGroup) -> Vec<&str> {
+    Vec::new()
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 fn read_version(_: &str) -> Option<String> {
@@ -1045,7 +1128,7 @@ mod tests {
     fn version_cache_pressure_evicts_inactive_paths_only() {
         let mut cache = VersionCache::default();
         for i in 0..1100 {
-            cache.entries.insert(format!("p{i}").into(), (1, None));
+            cache.entries.insert(format!("p{i}").into(), (1, true, None));
         }
         let samples = HashMap::from([(
             ("app", "foo".into()),
@@ -1077,6 +1160,139 @@ mod tests {
         assert_eq!(db.query_profiles(0, 10)?[0].observed_secs, 5);
         db.conn.execute_batch("DROP TABLE profile_usage;")?;
         assert!(db.query_profiles(0, 10)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn windows_version_candidates_prefer_shallow_main_over_nested_cli() {
+        let mut desktop = process(10, 100);
+        desktop.path = Some(r"C:\Program Files\Docker\Docker\Docker Desktop.exe".into());
+        let mut backend = process(11, 101);
+        backend.path = Some(r"C:\Program Files\Docker\Docker\resources\com.docker.backend.exe".into());
+        let mut cli = process(12, 200);
+        cli.path = Some(r"C:\Program Files\Docker\Docker\resources\bin\docker.exe".into());
+        let mut unknown_birth = process(13, 0);
+        unknown_birth.path = Some(r"C:\Program Files\Docker\Docker\zzz-helper.exe".into());
+        let group = AppGroup {
+            key: r"app:c:\program files\docker".into(),
+            name: "Docker".into(),
+            processes: vec![cli, backend, unknown_birth, desktop],
+            ..app()
+        };
+        assert_eq!(
+            windows_version_candidates(&group),
+            vec![
+                r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
+                r"C:\Program Files\Docker\Docker\zzz-helper.exe",
+                r"C:\Program Files\Docker\Docker\resources\com.docker.backend.exe",
+                r"C:\Program Files\Docker\Docker\resources\bin\docker.exe",
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn continuous_session_pins_version_across_sibling_executables() -> Result<()> {
+        let mut db = db();
+        let mut tracker = ProfileTracker::default();
+        let desktop_exe = r"C:\Program Files\Docker\Docker\Docker Desktop.exe";
+        let cli_exe = r"C:\Program Files\Docker\Docker\resources\bin\docker.exe";
+        let agent_exe = r"C:\Program Files\Docker\cli-plugins\docker-agent.exe";
+        let wsl_rdc = r"C:\Program Files\WSL\msrdc.exe";
+        let wsl_cli = r"C:\Program Files\WSL\wsl.exe";
+        tracker
+            .versions
+            .entries
+            .insert(agent_exe.into(), (100, true, None));
+        tracker
+            .versions
+            .entries
+            .insert(desktop_exe.into(), (100, true, Some("4.102.0.0".into())));
+        tracker
+            .versions
+            .entries
+            .insert(cli_exe.into(), (100, true, Some("29.10.1.0".into())));
+        tracker
+            .versions
+            .entries
+            .insert(wsl_rdc.into(), (100, true, Some("1.2.6676.0".into())));
+        tracker
+            .versions
+            .entries
+            .insert(wsl_cli.into(), (100, true, Some("2.7.8.0".into())));
+
+        let mk = |pid, born, path: &str| ProcessItem {
+            path: Some(path.into()),
+            ..process(pid, born)
+        };
+        let docker_base = AppGroup {
+            key: r"app:c:\program files\docker".into(),
+            name: "Docker".into(),
+            processes: vec![mk(1, 50, agent_exe), mk(2, 60, desktop_exe)],
+            ..app()
+        };
+        let mut docker_with_cli = docker_base.clone();
+        docker_with_cli.processes.push(mk(3, 105, cli_exe));
+
+        // Same-depth sibling executables in WSL: msrdc stays pinned even when wsl.exe runs and exits.
+        let wsl_rdc_only = AppGroup {
+            key: r"app:c:\program files\wsl".into(),
+            name: "WSL".into(),
+            processes: vec![mk(20, 70, wsl_rdc)],
+            ..app()
+        };
+        let mut wsl_both = wsl_rdc_only.clone();
+        wsl_both.processes.push(mk(21, 105, wsl_cli));
+        let wsl_cli_only = AppGroup {
+            key: r"app:c:\program files\wsl".into(),
+            name: "WSL".into(),
+            processes: vec![mk(21, 105, wsl_cli)],
+            ..app()
+        };
+
+        tracker.observe(&mut db, 100, 5.0, &[docker_base.clone(), wsl_rdc_only.clone()], &[])?;
+        tracker.observe(&mut db, 105, 5.0, &[docker_with_cli, wsl_both], &[])?;
+        tracker.observe(&mut db, 110, 5.0, &[docker_base, wsl_cli_only], &[])?;
+        tracker.flush(&mut db)?;
+
+        let profiles = db.query_profiles(100, 110)?;
+        let docker = profiles.iter().find(|p| p.name == "Docker").unwrap();
+        assert_eq!(docker.version.as_deref(), Some("4.102.0.0"));
+        assert_eq!(docker.version_changes, 0);
+        let wsl = profiles.iter().find(|p| p.name == "WSL").unwrap();
+        assert_eq!(wsl.version.as_deref(), Some("1.2.6676.0"));
+        assert_eq!(wsl.version_changes, 0);
+
+        let version_rows: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM profile_versions", [], |r| r.get(0))?;
+        assert_eq!(version_rows, 2);
+
+        // Full exit and restart refreshes the executable cache and picks up the new version.
+        tracker.observe(&mut db, 115, 5.0, &[], &[])?;
+        let wsl_restarted = AppGroup {
+            key: r"app:c:\program files\wsl".into(),
+            name: "WSL".into(),
+            processes: vec![mk(30, 118, wsl_cli)],
+            ..app()
+        };
+        tracker.observe(&mut db, 120, 5.0, std::slice::from_ref(&wsl_restarted), &[])?;
+        // Simulate async VersionWorker resolving the restarted binary on the next tick.
+        // Drop the worker handle so no late lookup for the synthetic path races the test entry.
+        tracker.versions.worker = None;
+        tracker
+            .versions
+            .entries
+            .insert(wsl_cli.into(), (121, true, Some("2.7.8.0".into())));
+        tracker.observe(&mut db, 125, 5.0, &[wsl_restarted], &[])?;
+        tracker.flush(&mut db)?;
+        let wsl_after = db
+            .query_profiles(100, 125)?
+            .into_iter()
+            .find(|p| p.name == "WSL")
+            .unwrap();
+        assert_eq!(wsl_after.version.as_deref(), Some("2.7.8.0"));
+        assert_eq!(wsl_after.version_changes, 1);
         Ok(())
     }
 }

@@ -116,7 +116,7 @@ export const App: React.FC = () => {
       if (seq === liveRequest.current) setError(String(e));
     }
   }, [lang, refreshTick]);
-  usePolling(pollLive, 2000);
+  usePolling(pollLive, 2000, true, 15000);
   const historyRequest = useRef(0);
   const pollOverview = useCallback(async () => {
     const seq = ++historyRequest.current;
@@ -130,7 +130,7 @@ export const App: React.FC = () => {
     const failure = [bundle, recent, memory].find((r) => r.status === 'rejected');
     setHistoryError(failure?.status === 'rejected' ? String(failure.reason) : '');
   }, [refreshTick]);
-  usePolling(pollOverview, 15000, tab === 'overview' && connected);
+  usePolling(pollOverview, 15000, tab === 'overview' && connected, 60000);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();

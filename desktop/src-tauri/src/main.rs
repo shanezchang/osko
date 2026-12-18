@@ -16,7 +16,9 @@ use osko_core::paths;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -88,18 +90,63 @@ fn history_error(_: anyhow::Error) -> String {
     "Unable to read local history".into()
 }
 
+// Reuse one read-only WAL connection across polling calls instead of reopening
+// the database and reparsing schema on every tick.
+struct ReadDb(Arc<Mutex<Option<(PathBuf, TelemetryDb)>>>);
+
+impl ReadDb {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(None)))
+    }
+
+    async fn query<T, F>(&self, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&TelemetryDb) -> anyhow::Result<T> + Send + 'static,
+    {
+        let slot = Arc::clone(&self.0);
+        run_blocking(move || {
+            let path = paths::db_path();
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let reopen = guard.as_ref().is_none_or(|(p, _)| *p != path);
+            if reopen {
+                let db = TelemetryDb::open_ro(&path).map_err(history_error)?;
+                *guard = Some((path, db));
+            }
+            let db = &guard.as_ref().expect("db just initialized").1;
+            match f(db) {
+                Ok(value) => Ok(value),
+                Err(err) => {
+                    // Drop the cached handle on failure so the next call reopens cleanly.
+                    *guard = None;
+                    Err(history_error(err))
+                }
+            }
+        })
+        .await
+    }
+}
+
 #[tauri::command]
-async fn get_timeline(hours: f64, max_points: Option<i64>) -> Result<TimelineBundle, String> {
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(history_error)?;
+fn get_window_state(window: tauri::WebviewWindow) -> (bool, bool) {
+    let visible = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(true);
+    (visible, focused)
+}
+
+#[tauri::command]
+async fn get_timeline(
+    db: tauri::State<'_, ReadDb>,
+    hours: f64,
+    max_points: Option<i64>,
+) -> Result<TimelineBundle, String> {
+    db.query(move |db| {
         let to_ts = now_unix_ts();
         let span_secs = ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
         let from_ts = to_ts - span_secs;
-        let points = db
-            .query_timeline(from_ts, to_ts, max_points.unwrap_or(240).clamp(30, 600))
-            .map_err(history_error)?;
-        let totals = db.query_window_totals(from_ts, to_ts).map_err(history_error)?;
-        let top_apps = db.query_range_top_apps(from_ts, to_ts, 12).map_err(history_error)?;
+        let points = db.query_timeline(from_ts, to_ts, max_points.unwrap_or(240).clamp(30, 600))?;
+        let totals = db.query_window_totals(from_ts, to_ts)?;
+        let top_apps = db.query_range_top_apps(from_ts, to_ts, 12)?;
         Ok(TimelineBundle {
             points,
             totals,
@@ -124,13 +171,13 @@ fn validate_window(from_ts: i64, to_ts: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn diagnose(from_ts: i64, to_ts: i64) -> Result<Diagnosis, String> {
+async fn diagnose(
+    db: tauri::State<'_, ReadDb>,
+    from_ts: i64,
+    to_ts: i64,
+) -> Result<Diagnosis, String> {
     validate_window(from_ts, to_ts)?;
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(history_error)?;
-        db.diagnose(from_ts, to_ts).map_err(history_error)
-    })
-    .await
+    db.query(move |db| db.diagnose(from_ts, to_ts)).await
 }
 
 #[tauri::command]
@@ -140,19 +187,17 @@ async fn doctor() -> Result<Doctor, String> {
 
 #[tauri::command]
 async fn get_window_summary(
+    db: tauri::State<'_, ReadDb>,
     from_ts: i64,
     to_ts: i64,
     limit: Option<i64>,
 ) -> Result<WindowSummary, String> {
     validate_window(from_ts, to_ts)?;
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(history_error)?;
-        let totals = db.query_window_totals(from_ts, to_ts).map_err(history_error)?;
+    db.query(move |db| {
+        let totals = db.query_window_totals(from_ts, to_ts)?;
         // The brush spans [from_ts, to_ts). Totals need the ending boundary,
         // whereas the app tables use inclusive BETWEEN on bucket starts.
-        let apps = db
-            .query_range_top_apps(from_ts, to_ts - 1, limit.unwrap_or(15).clamp(1, 50))
-            .map_err(history_error)?;
+        let apps = db.query_range_top_apps(from_ts, to_ts - 1, limit.unwrap_or(15).clamp(1, 50))?;
         Ok(WindowSummary { apps, totals, from_ts, to_ts })
     })
     .await
@@ -160,61 +205,51 @@ async fn get_window_summary(
 
 #[tauri::command]
 async fn get_memory_growth(
+    db: tauri::State<'_, ReadDb>,
     hours: f64,
     limit: Option<usize>,
 ) -> Result<Vec<MemoryGrowthEntry>, String> {
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+    db.query(move |db| {
         let to_ts = now_unix_ts();
         let from_ts = to_ts - ((hours.clamp(0.1, 24.0 * 30.0)) * 3600.0) as i64;
         db.query_memory_growth(from_ts, to_ts, limit.unwrap_or(20).clamp(1, 50))
-            .map_err(|e| e.to_string())
     })
     .await
 }
 
 #[tauri::command]
-async fn get_energy_ledger(days: Option<usize>) -> Result<EnergyLedger, String> {
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-        db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts())
-            .map_err(|e| e.to_string())
-    })
-    .await
+async fn get_energy_ledger(
+    db: tauri::State<'_, ReadDb>,
+    days: Option<usize>,
+) -> Result<EnergyLedger, String> {
+    db.query(move |db| db.query_energy_ledger(days.unwrap_or(30).clamp(1, 3650), now_unix_ts()))
+        .await
 }
 
 #[tauri::command]
-async fn get_profiles(days: i64) -> Result<Vec<Profile>, String> {
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+async fn get_profiles(db: tauri::State<'_, ReadDb>, days: i64) -> Result<Vec<Profile>, String> {
+    db.query(move |db| {
         let now = now_unix_ts();
         db.query_profiles(now - days.clamp(1, 365) * 86400, now)
-            .map_err(|e| e.to_string())
     })
     .await
 }
 
 #[tauri::command]
-async fn get_episodes(days: i64) -> Result<Vec<Episode>, String> {
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
+async fn get_episodes(db: tauri::State<'_, ReadDb>, days: i64) -> Result<Vec<Episode>, String> {
+    db.query(move |db| {
         let now = now_unix_ts();
         db.query_episodes(now - days.clamp(1, 365) * 86400, now)
-            .map_err(|e| e.to_string())
     })
     .await
 }
 
 #[tauri::command]
-async fn replay_at(ts: i64) -> Result<Replay, String> {
+async fn replay_at(db: tauri::State<'_, ReadDb>, ts: i64) -> Result<Replay, String> {
     if !(0..=now_unix_ts()).contains(&ts) {
         return Err("Choose a time in the past".into());
     }
-    run_blocking(move || {
-        let db = TelemetryDb::open_ro(&paths::db_path()).map_err(|e| e.to_string())?;
-        db.replay_at(ts).map_err(|e| e.to_string())
-    })
-    .await
+    db.query(move |db| db.replay_at(ts)).await
 }
 
 #[tauri::command]
@@ -222,7 +257,7 @@ async fn mark_recent(note: String) -> Result<i64, String> {
     run_blocking(move || {
         let now = now_unix_ts();
         osko_core::db::recorder::save_bookmark(&paths::db_path(), now, &note)
-            .map_err(|e| e.to_string())?;
+            .map_err(history_error)?;
         Ok(now)
     })
     .await
@@ -445,17 +480,24 @@ fn show_main_window(app: &tauri::AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.emit("osko-visibility", true);
+        let _ = win.emit("osko-focus", true);
         let _ = win.set_focus();
     }
 }
 
 fn main() {
+    let start_hidden = std::env::args().any(|a| a == "--hidden" || a == "--minimized");
     tauri::Builder::default()
-        .setup(|app| {
-            if std::env::var_os("OSKO_PREVIEW").is_some()
-                && let Some(window) = app.get_webview_window("main")
-            {
-                window.set_title(concat!("Osko ", env!("CARGO_PKG_VERSION"), " · Preview"))?;
+        .manage(ReadDb::new())
+        .setup(move |app| {
+            let is_preview = std::env::var_os("OSKO_PREVIEW").is_some();
+            if let Some(window) = app.get_webview_window("main") {
+                if is_preview {
+                    window.set_title(concat!("Osko ", env!("CARGO_PKG_VERSION"), " · Preview"))?;
+                } else if start_hidden {
+                    let _ = window.hide();
+                    let _ = window.emit("osko-visibility", false);
+                }
             }
             let show_i = MenuItem::with_id(app, "show", "Open Osko", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit Osko", true, None::<&str>)?;
@@ -507,10 +549,13 @@ fn main() {
             } else if let WindowEvent::Resized(_) = event {
                 let visible = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
                 let _ = window.emit("osko-visibility", visible);
+            } else if let WindowEvent::Focused(focused) = event {
+                let _ = window.emit("osko-focus", *focused);
             }
         })
         .invoke_handler(tauri::generate_handler![
             events::get_system_events,
+            get_window_state,
             get_profiles,
             get_episodes,
             replay_at,
