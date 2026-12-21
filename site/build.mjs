@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import {
   CHECKSUM_URL,
@@ -30,6 +31,9 @@ const serializeJsonLd = (obj) =>
     .replaceAll(">", "\\u003e")
     .replaceAll("&", "\\u0026");
 
+const hashContent = (content) =>
+  createHash("sha256").update(content).digest("hex").slice(0, 8);
+
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/assets", { recursive: true });
 await mkdir("dist/zh", { recursive: true });
@@ -37,31 +41,51 @@ await cp("public", "dist", {
   recursive: true,
   filter: (src) => !src.endsWith(".webp.json"),
 });
-await cp("styles.css", "dist/assets/styles.css");
-await cp("app.js", "dist/assets/app.js");
-await cp("analytics.js", "dist/assets/analytics.js");
+
+// Fingerprint static CSS & JS bundles so Vercel can serve them with immutable 1y caching.
+const stylesSrc = await readFile("styles.css", "utf8");
+const stylesFile = `styles.${hashContent(stylesSrc)}.css`;
+await writeFile(`dist/assets/${stylesFile}`, stylesSrc);
 
 const vercelAnalyticsSrc = (
   await readFile("node_modules/@vercel/analytics/dist/index.mjs", "utf8")
 ).replace(/\n\/\/# sourceMappingURL=.*$/m, "\n");
-await writeFile("dist/assets/vercel-analytics.mjs", vercelAnalyticsSrc);
+const vercelAnalyticsFile = `vercel-analytics.${hashContent(vercelAnalyticsSrc)}.mjs`;
+await writeFile(`dist/assets/${vercelAnalyticsFile}`, vercelAnalyticsSrc);
 await cp(
   "node_modules/@vercel/analytics/LICENSE",
   "dist/assets/vercel-analytics-LICENSE.txt",
 );
 
+const analyticsRaw = await readFile("analytics.js", "utf8");
+const analyticsSrc = analyticsRaw.replaceAll(
+  "./vercel-analytics.mjs",
+  `./${vercelAnalyticsFile}`,
+);
+const analyticsFile = `analytics.${hashContent(analyticsSrc)}.js`;
+await writeFile(`dist/assets/${analyticsFile}`, analyticsSrc);
+
+const appRaw = await readFile("app.js", "utf8");
+const appSrc = appRaw.replaceAll("./analytics.js", `./${analyticsFile}`);
+const appFile = `app.${hashContent(appSrc)}.js`;
+await writeFile(`dist/assets/${appFile}`, appSrc);
+
+function renderCopyButton(text, copyLabel, copiedLabel, light = false) {
+  return `<button
+              type="button"
+              class="copy-btn${light ? " copy-btn--light" : ""}"
+              data-copy-text="${escapeHtml(text)}"
+              data-copy-label="${escapeHtml(copyLabel)}"
+              data-copied-label="${escapeHtml(copiedLabel)}"
+            ><span class="copy-state copy-state--default">${escapeHtml(copyLabel)}</span><span class="copy-state copy-state--done" aria-hidden="true">✓ ${escapeHtml(copiedLabel)}</span></button>`;
+}
+
 function renderPage(t) {
   const cliEntries = Object.entries(CLI_SAMPLES[t.key]);
-  const firstTab = t.hero.tabs[0];
+  const firstTab = t.hero.winTabs[0];
   const commandStrip = (command) => `<div class="code-strip">
             <pre tabindex="0"><code>${escapeHtml(command)}</code></pre>
-            <button
-              type="button"
-              class="copy-btn copy-btn--light"
-              data-copy-text="${escapeHtml(command)}"
-              data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-              data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-            >${escapeHtml(t.architecture.copyLabel)}</button>
+            ${renderCopyButton(command, t.architecture.copyLabel, t.architecture.copiedLabel, true)}
           </div>`;
   const canonicalUrl = escapeHtml(SITE_ORIGIN + t.path);
   const enUrl = escapeHtml(`${SITE_ORIGIN}/`);
@@ -93,6 +117,32 @@ function renderPage(t) {
     },
   };
 
+  const renderModuleTabs = (tabs, platform, hidden) => `<div
+            class="module-tabs"
+            role="tablist"
+            aria-label="${escapeHtml(platform === "win" ? (t.key === "zh" ? "Windows 视图" : "Windows views") : (t.key === "zh" ? "macOS 视图" : "macOS views"))}"
+            data-module-tablist="${platform}"${hidden ? " hidden" : ""}
+          >
+            <span class="pill-indicator" aria-hidden="true"></span>
+            ${tabs
+              .map(
+                (tab, idx) => `<button
+              type="button"
+              id="module-tab-${escapeHtml(tab.id)}"
+              class="module-tab"
+              role="tab"
+              aria-selected="${idx === 0 ? "true" : "false"}"
+              aria-controls="module-stage-panel"
+              tabindex="${idx === 0 ? "0" : "-1"}"
+              data-module-tab="${escapeHtml(tab.id)}"
+              data-platform="${platform}"
+              data-caption="${escapeHtml(tab.caption)}"
+              data-alt="${escapeHtml(tab.alt)}"
+            >${escapeHtml(tab.label)}</button>`,
+              )
+              .join("\n            ")}
+          </div>`;
+
   return `<!doctype html>
 <html lang="${t.lang}">
 <head>
@@ -100,7 +150,9 @@ function renderPage(t) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(t.title)}</title>
   <meta name="description" content="${escapeHtml(t.description)}">
-  <meta name="theme-color" content="#f3f2ee">
+  <meta name="theme-color" content="#f3f2ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131312" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f3f2ee" data-theme-meta>
   <link rel="canonical" href="${canonicalUrl}">
   <link rel="alternate" hreflang="en" href="${enUrl}">
   <link rel="alternate" hreflang="zh-Hans" href="${zhUrl}">
@@ -122,9 +174,9 @@ function renderPage(t) {
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
   <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/${stylesFile}">
   <script type="application/ld+json">${serializeJsonLd(jsonLd)}</script>
-  <script type="module" src="/assets/app.js"></script>
+  <script type="module" src="/assets/${appFile}"></script>
 </head>
 <body>
   <a class="skip" href="#main">${escapeHtml(t.skip)}</a>
@@ -144,6 +196,16 @@ function renderPage(t) {
           )
           .join("\n        ")}
         <a href="${escapeHtml(REPO_URL)}" target="_blank" rel="noopener">${escapeHtml(t.githubLabel)}</a>
+        <button
+          type="button"
+          class="icon-btn"
+          data-theme-cycle
+          aria-label="${escapeHtml(t.themeToggleLabel)}"
+          aria-pressed="false"
+        >
+          <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
         <span class="lang-switch">
           ${
             t.key === "en"
@@ -153,6 +215,7 @@ function renderPage(t) {
         </span>
       </nav>
     </div>
+    <div class="scroll-progress" aria-hidden="true"></div>
   </header>
 
   <main id="main" class="sheet">
@@ -169,38 +232,28 @@ function renderPage(t) {
             <strong id="download-label">${escapeHtml(t.hero.download)}</strong>
             <a href="#install">${escapeHtml(t.hero.alternatives)}</a>
           </div>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="${DMG_URL}" data-primary-cta>macOS 26+<small>Apple Silicon · .dmg</small></a>
-            <a class="btn btn-secondary" href="${WIN_SETUP_URL}">Windows 10/11<small>x64 · .exe</small></a>
+          <div class="hero-actions" data-cta-pair>
+            <a class="btn btn-primary" href="${WIN_SETUP_URL}" data-cta-platform="win">Windows 10/11<small>x64 · .exe</small></a>
+            <a class="btn btn-secondary" href="${DMG_URL}" data-cta-platform="mac">macOS 26+<small>Apple Silicon · .dmg</small></a>
           </div>
         </div>
       </div>
 
       <div class="hero-stage">
         <div class="stage-rail">
-          <span class="stage-sample-note">${escapeHtml(t.hero.sampleBadge)}</span>
-          <div class="module-tabs" role="tablist" aria-label="${t.key === "zh" ? "macOS 视图" : "macOS views"}">
-            ${t.hero.tabs
-              .map(
-                (tab, idx) => `<button
-              type="button"
-              id="module-tab-${escapeHtml(tab.id)}"
-              class="module-tab"
-              role="tab"
-              aria-selected="${idx === 0 ? "true" : "false"}"
-              aria-controls="module-stage-panel"
-              tabindex="${idx === 0 ? "0" : "-1"}"
-              data-module-tab="${escapeHtml(tab.id)}"
-              data-caption="${escapeHtml(tab.caption)}"
-              data-alt="${escapeHtml(tab.alt)}"
-            >${escapeHtml(tab.label)}</button>`,
-              )
-              .join("\n            ")}
+          <div class="segmented-control platform-toggle" role="group" aria-label="${escapeHtml(t.hero.platformLabel)}" data-pill-group>
+            <span class="pill-indicator" aria-hidden="true"></span>
+            <button type="button" class="seg-btn platform-btn" data-platform-btn="win" aria-pressed="true">${escapeHtml(t.hero.winPlatform)}</button>
+            <button type="button" class="seg-btn platform-btn" data-platform-btn="mac" aria-pressed="false">${escapeHtml(t.hero.macPlatform)}</button>
           </div>
 
-          <div class="theme-toggle" role="group" aria-label="${t.key === "zh" ? "外观切换" : "Appearance"}">
-            <button type="button" class="theme-btn" data-theme-btn="light" aria-pressed="true">${escapeHtml(t.hero.lightLabel)}</button>
-            <button type="button" class="theme-btn" data-theme-btn="dark" aria-pressed="false">${escapeHtml(t.hero.darkLabel)}</button>
+          ${renderModuleTabs(t.hero.winTabs, "win", false)}
+          ${renderModuleTabs(t.hero.macTabs, "mac", true)}
+
+          <div class="segmented-control theme-toggle" role="group" aria-label="${t.key === "zh" ? "外观切换" : "Appearance"}" data-pill-group>
+            <span class="pill-indicator" aria-hidden="true"></span>
+            <button type="button" class="seg-btn theme-btn" data-theme-btn="light" aria-pressed="true">${escapeHtml(t.hero.lightLabel)}</button>
+            <button type="button" class="seg-btn theme-btn" data-theme-btn="dark" aria-pressed="false">${escapeHtml(t.hero.darkLabel)}</button>
           </div>
         </div>
 
@@ -214,25 +267,54 @@ function renderPage(t) {
         >
           <div class="stage-plate-wrap">
             <img
-              class="stage-plate"
-              src="/assets/overview-light.webp"
+              class="stage-plate media-frame"
+              src="/assets/win-overview-light.webp"
               alt="${escapeHtml(firstTab.alt)}"
               width="1760"
               height="1149"
               fetchpriority="high"
               data-stage-img
+              data-lightbox-trigger
             >
           </div>
           <div class="stage-caption-row">
             <p class="stage-caption" data-stage-caption>${escapeHtml(firstTab.caption)}</p>
-            <a data-stage-link href="/assets/overview-light.webp" target="_blank" rel="noopener">${escapeHtml(t.hero.original)}</a>
+            <a data-stage-link href="/assets/win-overview-light.webp" target="_blank" rel="noopener">${escapeHtml(t.hero.original)}</a>
           </div>
         </div>
       </div>
     </section>
 
     <section id="windows" class="ledger-section" aria-labelledby="ledger-heading">
-      <h2 id="ledger-heading" class="ledger-heading">${escapeHtml(t.ledger.heading)}</h2>
+      <div class="section-header section-header--ledger">
+        <h2 id="ledger-heading" class="section-title tabular">${escapeHtml(t.ledger.heading)}</h2>
+        <p class="section-intro">${escapeHtml(t.ledger.intro)}</p>
+      </div>
+      <div class="win-showcase">
+        ${t.ledger.showcase
+          .map(
+            (shot) => `<figure class="win-plate-card">
+          <div class="plate-visual" data-sync-plate data-plate-theme="light">
+            <img
+              class="media-frame"
+              src="/assets/${escapeHtml(shot.id)}-light.webp"
+              alt="${escapeHtml(shot.alt)}"
+              width="1760"
+              height="1149"
+              loading="lazy"
+              data-plate-id="${escapeHtml(shot.id)}"
+              data-lightbox-trigger
+              data-lightbox-caption="${escapeHtml(shot.caption)}"
+            >
+          </div>
+          <figcaption class="win-plate-caption">
+            <strong>${escapeHtml(shot.title)}</strong>
+            <span>${escapeHtml(shot.caption)}</span>
+          </figcaption>
+        </figure>`,
+          )
+          .join("\n        ")}
+      </div>
       <div class="ledger-grid">
         ${t.ledger.items
           .map(
@@ -255,12 +337,15 @@ function renderPage(t) {
       <article class="plate-row">
         <div class="plate-visual" data-sync-plate data-plate-theme="light">
           <img
+            class="media-frame"
             src="/assets/timeline-light.webp"
-            alt="${escapeHtml(t.hero.tabs[1].alt)}"
+            alt="${escapeHtml(t.hero.macTabs[1].alt)}"
             width="1760"
             height="1149"
             loading="lazy"
             data-plate-id="timeline"
+            data-lightbox-trigger
+            data-lightbox-caption="${escapeHtml(t.hero.macTabs[1].caption)}"
           >
         </div>
         <div class="plate-copy">
@@ -275,12 +360,15 @@ function renderPage(t) {
       <article class="plate-row plate-row--reverse">
         <div class="plate-visual" data-sync-plate data-plate-theme="light">
           <img
+            class="media-frame"
             src="/assets/silicon-light.webp"
-            alt="${escapeHtml(t.hero.tabs[2].alt)}"
+            alt="${escapeHtml(t.hero.macTabs[2].alt)}"
             width="1760"
             height="1149"
             loading="lazy"
             data-plate-id="silicon"
+            data-lightbox-trigger
+            data-lightbox-caption="${escapeHtml(t.hero.macTabs[2].caption)}"
           >
         </div>
         <div class="plate-copy">
@@ -295,20 +383,26 @@ function renderPage(t) {
       <article class="plate-row">
         <div class="plate-visual plate-visual--dual" data-sync-plate data-plate-theme="light">
           <img
+            class="media-frame"
             src="/assets/processes-light.webp"
-            alt="${escapeHtml(t.hero.tabs[3].alt)}"
+            alt="${escapeHtml(t.hero.macTabs[3].alt)}"
             width="1760"
             height="1149"
             loading="lazy"
             data-plate-id="processes"
+            data-lightbox-trigger
+            data-lightbox-caption="${escapeHtml(t.hero.macTabs[3].caption)}"
           >
           <img
+            class="media-frame"
             src="/assets/menubar-light.webp"
-            alt="${escapeHtml(t.hero.tabs[4].alt)}"
+            alt="${escapeHtml(t.hero.macTabs[4].alt)}"
             width="740"
             height="961"
             loading="lazy"
             data-plate-id="menubar"
+            data-lightbox-trigger
+            data-lightbox-caption="${escapeHtml(t.hero.macTabs[4].caption)}"
           >
         </div>
         <div class="plate-copy">
@@ -385,13 +479,14 @@ function renderPage(t) {
           >
             <div class="terminal-bar">
               <span class="terminal-cmd">${escapeHtml(sample.cmd)}</span>
-              <button
-                type="button"
-                class="copy-btn"
-                data-copy-text="${escapeHtml(sample.cmd)}"
-                data-copy-label="${escapeHtml(t.architecture.copyLabel)}"
-                data-copied-label="${escapeHtml(t.architecture.copiedLabel)}"
-              >${escapeHtml(t.architecture.copyLabel)}</button>
+              ${renderCopyButton(
+                key === "mcp"
+                  ? '{"mcpServers":{"osko":{"command":"osko","args":["mcp"]}}}'
+                  : sample.cmd,
+                t.architecture.copyLabel,
+                t.architecture.copiedLabel,
+                false,
+              )}
             </div>
             <pre class="terminal-pre" tabindex="0">${escapeHtml(sample.output)}</pre>
           </div>`,
@@ -408,6 +503,22 @@ function renderPage(t) {
 
       <div class="install-grid">
         <div class="install-col">
+          <h3>${escapeHtml(t.install.winTitle)}</h3>
+          <div>
+            <a class="btn btn-primary" href="${WIN_SETUP_URL}">${escapeHtml(t.install.winButton)}</a>
+          </div>
+          <div class="install-links">
+            <a href="${WIN_ZIP_URL}">${escapeHtml(t.install.winZipLink)}</a>
+            <a href="${CHECKSUM_URL}">${escapeHtml(t.install.shaLink)}</a>
+          </div>
+          <p>${escapeHtml(t.install.winBody)}</p>
+          <div class="install-note">
+            <strong>${escapeHtml(t.install.portableTitle)}</strong>
+            <p>${escapeHtml(t.install.portableBody)}</p>
+          </div>
+        </div>
+
+        <div class="install-col">
           <h3>${escapeHtml(t.install.dmgTitle)}</h3>
           <div>
             <a class="btn btn-primary" href="${DMG_URL}">${escapeHtml(t.install.dmgButton)}</a>
@@ -423,33 +534,17 @@ function renderPage(t) {
             ${commandStrip(GATEKEEPER_COMMAND)}
           </div>
         </div>
-
-        <div class="install-col">
-          <h3>${escapeHtml(t.install.winTitle)}</h3>
-          <div>
-            <a class="btn btn-primary" href="${WIN_SETUP_URL}">${escapeHtml(t.install.winButton)}</a>
-          </div>
-          <div class="install-links">
-            <a href="${WIN_ZIP_URL}">${escapeHtml(t.install.winZipLink)}</a>
-            <a href="${CHECKSUM_URL}">${escapeHtml(t.install.shaLink)}</a>
-          </div>
-          <p>${escapeHtml(t.install.winBody)}</p>
-          <div class="install-note">
-            <strong>${escapeHtml(t.install.portableTitle)}</strong>
-            <p>${escapeHtml(t.install.portableBody)}</p>
-          </div>
-        </div>
       </div>
 
       <h3 class="source-title">${escapeHtml(t.install.sourceTitle)}</h3>
       <div class="install-grid">
         <div class="install-col">
-          <strong>${escapeHtml(t.install.macSource)}</strong>
-          ${commandStrip(SOURCE_COMMAND)}
-        </div>
-        <div class="install-col">
           <strong>${escapeHtml(t.install.winSource)}</strong>
           ${commandStrip(WIN_SOURCE_COMMAND)}
+        </div>
+        <div class="install-col">
+          <strong>${escapeHtml(t.install.macSource)}</strong>
+          ${commandStrip(SOURCE_COMMAND)}
         </div>
       </div>
       <p class="uninstall-note">${escapeHtml(t.install.uninstallNote)}</p>
@@ -475,6 +570,22 @@ function renderPage(t) {
       <a href="${escapeHtml(t.altPath)}">${escapeHtml(t.key === "en" ? "简体中文" : "English")}</a>
     </div>
   </footer>
+
+  <dialog class="lightbox" data-lightbox aria-label="${escapeHtml(t.lightbox.zoomHint)}">
+    <div class="lightbox-surface">
+      <div class="lightbox-bar">
+        <p class="lightbox-caption" data-lightbox-caption-out></p>
+        <div class="lightbox-actions">
+          <a class="lightbox-link" href="/assets/win-overview-light.webp" target="_blank" rel="noopener" data-lightbox-link>${escapeHtml(t.lightbox.openOriginal)}</a>
+          <button type="button" class="lightbox-close" data-lightbox-close aria-label="${escapeHtml(t.lightbox.close)}">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img class="lightbox-img media-frame" alt="" data-lightbox-img>
+      </div>
+    </div>
+  </dialog>
+
   <p class="sr-only" aria-live="polite" data-live-status></p>
 </body>
 </html>
@@ -490,9 +601,11 @@ const notFoundHtml = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#f3f2ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131312" media="(prefers-color-scheme: dark)">
   <title>404 — Osko</title>
   <link rel="icon" type="image/png" href="/assets/favicon.png">
-  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/${stylesFile}">
 </head>
 <body>
   <main class="sheet sheet--not-found">

@@ -57,6 +57,21 @@ Net:    en0  Live ↓2.7 MB/s ↑410 KB/s  Since Boot ↓14.80 GiB ↑3.90 GiB`,
 Collector online: yes · ${VERSION}
 Database readable: yes · Last write: 2026-12-14T15:19:58 · Write failures: 0`,
     },
+    mcp: {
+      cmd: "osko mcp",
+      label: "mcp",
+      output: `# Read-only MCP over stdio (zero network port, zero API key)
+{
+  "mcpServers": {
+    "osko": { "command": "osko", "args": ["mcp"] }
+  }
+}
+
+# Exposed read-only tools (allowlisted app names only; no paths, PIDs, cmdlines or raw logs)
+  osko_doctor    Passive collector & SQLite freshness check (never elevates sampling cadence)
+  osko_replay    Single-point replay brief (osko.replay.v1) for a Unix timestamp
+  osko_diagnose  Interval summary (osko.diagnose.v1) with coverage, gaps and 7d CPU baseline`,
+    },
     mark: {
       cmd: 'osko mark --note "Export stutter"',
       label: "mark",
@@ -139,6 +154,21 @@ GPU:   38% (温度 59.4°C)  风扇: 左风扇 1680 RPM / 右风扇 1810 RPM
 采集器在线: 是 · ${VERSION}
 数据库可读: 是 · 最近落库: 2026-12-14T15:19:58 · 写入失败次数: 0`,
     },
+    mcp: {
+      cmd: "osko mcp",
+      label: "mcp",
+      output: `# 通过 stdio 暴露只读 MCP 服务（无网络端口、无需 API Key）
+{
+  "mcpServers": {
+    "osko": { "command": "osko", "args": ["mcp"] }
+  }
+}
+
+# 仅暴露 3 个只读诊断工具（白名单应用名；不含路径、PID、命令行与日志原文）
+  osko_doctor    被动检查采集器与本地库新鲜度（不会提升采样频率）
+  osko_replay    单点回放摘要（osko.replay.v1），接收 Unix 秒时间戳
+  osko_diagnose  区间诊断（osko.diagnose.v1），含覆盖率、缺口与 7 天基线`,
+    },
     mark: {
       cmd: 'osko mark --note "导出时卡顿" --lang zh',
       label: "mark",
@@ -210,10 +240,16 @@ export const LOCALES = {
       { href: "#windows", label: "Windows" },
       { href: "#plates", label: "macOS" },
       { href: "#architecture", label: "Architecture" },
-      { href: "#cli", label: "CLI" },
+      { href: "#cli", label: "CLI & MCP" },
       { href: "#install", label: "Install" },
     ],
     githubLabel: "GitHub",
+    themeToggleLabel: "Switch site color theme",
+    lightbox: {
+      close: "Close preview",
+      openOriginal: "Open image",
+      zoomHint: "Inspect full size",
+    },
     hero: {
       title: "What was running when things slowed down?",
       lead: "Osko is a local flight recorder for Windows and macOS. It records system load and app activity in the background, so you can revisit a spike, compare apps and estimate electricity costs.",
@@ -222,9 +258,37 @@ export const LOCALES = {
       alternatives: "ZIP, checksums & source",
       lightLabel: "Light",
       darkLabel: "Dark",
-      sampleBadge: "macOS 26 screenshot",
-      original: "Full size",
-      tabs: [
+      platformLabel: "Platform preview",
+      winPlatform: "Windows 11",
+      macPlatform: "macOS 26",
+      original: "Inspect full size",
+      winTabs: [
+        {
+          id: "win-overview",
+          label: "Overview",
+          caption: "Live 15-minute sparklines, 24h incidents, top apps and daily wall-power estimate on Windows 11.",
+          alt: "Osko on Windows 11: AMD Ryzen 7 9700X and RTX 5070 Ti live load, recent events, top apps and daily energy estimate.",
+        },
+        {
+          id: "win-events",
+          label: "Events & replay",
+          caption: "Replay a saved slowdown against the prior 7-day baseline, top apps and ±5 min Windows event logs.",
+          alt: "Osko Windows replay view showing a bookmarked CPU spike, timeline cursor, 7-day baseline and top apps.",
+        },
+        {
+          id: "win-energy",
+          label: "Energy",
+          caption: "Split recorded energy across CPU, GPU, active and idle hours with permanent daily and monthly bills.",
+          alt: "Osko Windows energy ledger showing live watts, 24h curve, CPU and GPU watt-hours, and daily estimated wall cost.",
+        },
+        {
+          id: "win-profiles",
+          label: "Profiles",
+          caption: "Compare observed app and project resource footprints against the previous 7 days, with version tracking.",
+          alt: "Osko Windows app profiles comparing 7-day observed duration, CPU, memory, logical I/O and version stability.",
+        },
+      ],
+      macTabs: [
         {
           id: "overview",
           label: "Overview",
@@ -259,6 +323,21 @@ export const LOCALES = {
     },
     ledger: {
       heading: `Windows workbench · ${TAG}`,
+      intro: "Native Tauri v2 client for Windows 10/11 (x64). Throttles background polling automatically when unfocused and pauses completely in the tray.",
+      showcase: [
+        {
+          id: "win-events",
+          title: "Replay with Windows Event Logs",
+          caption: "Compare any saved spike against the preceding 7 days and inspect ±5 min system logs without storing raw logs.",
+          alt: "Osko Windows Events and Replay panel showing a saved stutter capture and app breakdown.",
+        },
+        {
+          id: "win-energy",
+          title: "Permanent CPU + GPU energy ledger",
+          caption: "Integrates actual sampling intervals from CPU RAPL and NVIDIA NVML, split by active vs. idle hours.",
+          alt: "Osko Windows permanent energy ledger with monthly report and daily wall estimates.",
+        },
+      ],
       items: [
         {
           label: "Bookmark a slowdown",
@@ -284,7 +363,7 @@ export const LOCALES = {
     },
     plates: {
       heading: "Osko on macOS",
-      intro: "These screenshots show the SwiftUI app on macOS 26. Switch between Light and Dark above to compare the same views.",
+      intro: "Native SwiftUI client built for Apple Silicon on macOS 26. Switch the site theme to inspect every view in Light or Dark.",
       timeline: {
         heading: "What changed during those eight minutes?",
         body: "In this example, disk traffic rises at 13:14. Drag across the spike to compare CPU, memory, power and I/O on the same time scale, then check the apps recorded in that interval.",
@@ -333,18 +412,18 @@ export const LOCALES = {
         [
           "Desktop",
           "Tauri (Windows) · SwiftUI (macOS)",
-          "Open the workbench in English or Chinese. Windows pauses UI polling while the window is hidden.",
+          "English & Chinese UI. On Windows, polling drops to 15 s when unfocused, pauses in the tray, supports --hidden launch and reuses a read-only WAL handle.",
           "Tray or menu bar",
         ],
         [
-          "osko CLI",
+          "osko CLI & MCP",
           "Rust",
-          "Check the recorder with osko doctor. An optional MCP client can request read-only diagnostics over stdio, without a network port. The client controls how it uses the results.",
-          "On demand",
+          "Inspect history with osko doctor / diagnose, or connect an optional local MCP client over stdio for read-only diagnostics without any network port.",
+          "On demand / stdio",
         ],
       ],
-      cliHeading: "Read the same history in a terminal",
-      cliLead: "These are example excerpts. Use your own local timestamp for replay. Add --json for scripts or --lang zh for Chinese.",
+      cliHeading: "Read the same history in a terminal or MCP client",
+      cliLead: "Example outputs below. Use your own local timestamp for replay. Add --json for scripts, --lang zh for Chinese, or wire osko mcp into local agents.",
       copyLabel: "Copy",
       copiedLabel: "Copied",
     },
@@ -362,7 +441,7 @@ export const LOCALES = {
       winButton: "Download Windows installer (.exe)",
       winZipLink: "Windows portable ZIP",
       portableTitle: "Using the portable ZIP",
-      portableBody: "Extract the ZIP, run setup-daemon.ps1 in PowerShell, then open Osko.exe. The script registers a task that starts the collector when you sign in.",
+      portableBody: "Extract the ZIP, run setup-daemon.ps1 in PowerShell, then open Osko.exe (or pass --hidden to start quietly in the tray). The script registers a user logon task.",
       sourceTitle: "Build from source",
       macSource: "macOS · Apple Silicon, Xcode 26+ and Rust",
       winSource: "Windows · PowerShell, Rust and pnpm",
@@ -396,10 +475,16 @@ export const LOCALES = {
       { href: "#windows", label: "Windows" },
       { href: "#plates", label: "macOS" },
       { href: "#architecture", label: "架构" },
-      { href: "#cli", label: "命令行" },
+      { href: "#cli", label: "CLI 与 MCP" },
       { href: "#install", label: "下载安装" },
     ],
     githubLabel: "GitHub",
+    themeToggleLabel: "切换全站明暗外观",
+    lightbox: {
+      close: "关闭预览",
+      openOriginal: "打开原图",
+      zoomHint: "放大查看原图",
+    },
     hero: {
       title: "刚才卡顿时，\n电脑在忙什么？",
       lead: "Osko 是 Windows 和 macOS 的本地飞行记录仪。它在后台持续记录系统负载和应用活动。即使错过了卡顿的那一刻，也能回看现场、比较应用占用、估算电费。",
@@ -408,9 +493,37 @@ export const LOCALES = {
       alternatives: "ZIP、校验与源码",
       lightLabel: "浅色",
       darkLabel: "深色",
-      sampleBadge: "macOS 26 实机截图",
-      original: "查看原图",
-      tabs: [
+      platformLabel: "平台预览切换",
+      winPlatform: "Windows 11",
+      macPlatform: "macOS 26",
+      original: "放大查看",
+      winTabs: [
+        {
+          id: "win-overview",
+          label: "总览",
+          caption: "Windows 11 实时 15 分钟曲线、24 小时异常、Top 应用与今日墙插用电估算。",
+          alt: "Windows 11 端 Osko 总览：Ryzen 7 9700X 与 RTX 5070 Ti 实时负载、24 小时事件、主要应用与今日用电估算。",
+        },
+        {
+          id: "win-events",
+          label: "事件与回放",
+          caption: "将保存的卡顿现场与前 7 天基线、同期应用及前后 5 分钟 Windows 事件日志同屏对照。",
+          alt: "Windows 端 Osko 事件与回放界面：展示已保存的卡顿曲线、时间游标、7 天基线与同期应用。",
+        },
+        {
+          id: "win-energy",
+          label: "能耗账单",
+          caption: "按 CPU 与 GPU、活跃与闲置时段拆分实测能耗，持续沉淀每日与每月电费账单。",
+          alt: "Windows 端 Osko 永久能耗账单：实时功率、24 小时曲线、CPU/GPU 分项耗电与每日估算电费。",
+        },
+        {
+          id: "win-profiles",
+          label: "应用画像",
+          caption: "按 7 天观测时长对比应用与项目目录的资源开销，并跟踪版本号变更。",
+          alt: "Windows 端 Osko 应用画像：对比 7 天观测时长、CPU、内存、逻辑 I/O 与版本号变化。",
+        },
+      ],
+      macTabs: [
         {
           id: "overview",
           label: "概览",
@@ -445,6 +558,21 @@ export const LOCALES = {
     },
     ledger: {
       heading: `Windows 工作台 · ${TAG}`,
+      intro: "专为 Windows 10/11（x64）打造的 Tauri v2 桌面端。窗口失焦自动降频，隐藏到托盘后彻底暂停轮询，不给后台采集添负担。",
+      showcase: [
+        {
+          id: "win-events",
+          title: "单点回放联动 Windows 事件日志",
+          caption: "任意已保存现场均可对照前 7 天 CPU 基线，并按需拉取前后 5 分钟系统日志（原文不落库）。",
+          alt: "Windows 端 Osko 事件与回放界面截图，展示卡顿波形、基线对比与同期应用。",
+        },
+        {
+          id: "win-energy",
+          title: "CPU + GPU 分项永久能耗账单",
+          caption: "按实际采样间隔积分 CPU RAPL 与 NVIDIA NVML 读数，区分活跃与闲置时段估算墙插电费。",
+          alt: "Windows 端 Osko 永久能耗账单截图，展示月报汇总与每日用电条形图。",
+        },
+      ],
       items: [
         {
           label: "标记刚才的卡顿",
@@ -470,7 +598,7 @@ export const LOCALES = {
     },
     plates: {
       heading: "macOS 版实机预览",
-      intro: "以下截图来自 macOS 26 上的 SwiftUI 客户端。切换顶部的浅色或深色外观，所有截图会同步切换。",
+      intro: "为 Apple Silicon 原生打造的 macOS 26 SwiftUI 客户端。切换全站浅色或深色外观，所有实机图会同步响应。",
       timeline: {
         heading: "这 8 分钟里，哪些指标变了？",
         body: "图中从 13:14 开始，磁盘吞吐量突然升高。沿时间轴框选这段区间，对照 CPU、内存、功耗和读写变化，再看当时有哪些应用在运行。",
@@ -519,18 +647,18 @@ export const LOCALES = {
         [
           "桌面客户端",
           "Tauri（Windows）· SwiftUI（macOS）",
-          "支持中英文切换。Windows 客户端隐藏到托盘后会暂停界面轮询。",
+          "支持中英文切换。Windows 客户端失焦自动降频至 15 秒，隐藏到托盘暂停轮询，支持 --hidden 静默启动并复用只读 WAL 连接。",
           "托盘或菜单栏",
         ],
         [
-          "osko CLI",
+          "osko CLI 与 MCP",
           "Rust",
-          "用 osko doctor 检查采集状态。也可让 MCP 客户端通过标准输入输出只读查询诊断结果，无需监听网络端口。结果如何使用由客户端决定。",
-          "按需运行",
+          "用 osko doctor / diagnose 排查记录；也可让本地 AI Agent 通过 stdio 接入只读 MCP 诊断，无需监听任何网络端口。",
+          "按需运行 / stdio",
         ],
       ],
-      cliHeading: "在终端查看同一份记录",
-      cliLead: "下方是示例输出节选。回放时请换成自己的本地时间。加 --json 便于脚本处理，加 --lang zh 输出中文。",
+      cliHeading: "在终端或 AI Agent 中查看同一份记录",
+      cliLead: "下方是示例输出节选。回放时请换成自己的本地时间。加 --json 便于脚本处理，加 --lang zh 输出中文，或通过 osko mcp 接入本地 Agent。",
       copyLabel: "复制",
       copiedLabel: "已复制",
     },
@@ -548,7 +676,7 @@ export const LOCALES = {
       winButton: "下载 Windows 安装包 (.exe)",
       winZipLink: "Windows 便携包 (.zip)",
       portableTitle: "使用 Windows 便携包",
-      portableBody: "解压后，用 PowerShell 运行 setup-daemon.ps1，再打开 Osko.exe。脚本会注册当前用户的登录任务，登录时自动启动采集器。",
+      portableBody: "解压后，用 PowerShell 运行 setup-daemon.ps1，再打开 Osko.exe（也可加 --hidden 静默驻留托盘）。脚本会注册当前用户的登录任务，登录时自动启动采集器。",
       sourceTitle: "从源码编译安装",
       macSource: "macOS · Apple Silicon、Xcode 26+ 和 Rust",
       winSource: "Windows · PowerShell、Rust 和 pnpm",
