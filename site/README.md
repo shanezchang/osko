@@ -1,6 +1,6 @@
 # Osko Website (`site/`)
 
-English: https://osko-mac.vercel.app/ · 简体中文: https://osko-mac.vercel.app/zh/
+English: https://osko-app.vercel.app/ · 简体中文: https://osko-app.vercel.app/zh/
 
 Two pre-rendered static HTML pages (`/` and `/zh/`) plus a minimal progressive-enhancement script. Zero runtime frameworks, serverless functions, databases, accounts, or cookies.
 
@@ -22,13 +22,13 @@ npm run dev     # serves dist/ at http://127.0.0.1:4321/
 
 ## Privacy & Analytics
 
-- `analytics.js` loads `@vercel/analytics` only on `https://osko-mac.vercel.app` when neither Do Not Track (`DNT=1`) nor Global Privacy Control (`navigator.globalPrivacyControl === true`) is set.
+- `analytics.js` loads `@vercel/analytics` only on `https://osko-app.vercel.app` when neither Do Not Track (`DNT=1`) nor Global Privacy Control (`navigator.globalPrivacyControl === true`) is set.
 - `sanitizeEvent` (`beforeSend`) strips query strings and hash fragments and drops any non-pageview or non-public path outside `/` and `/zh/`.
-- Osko's macOS application and `oskod` daemon never send any telemetry off-device.
+- Osko's desktop applications and `oskod` daemon never send any telemetry off-device.
 
 ## Vercel Deployment
 
-- Project: `osko-mac` under team `shanes-projects-025e82ba` (`shanezchang-5185`)
+- Project: `osko-app` under team `shanes-projects-025e82ba` (`shanezchang-5185`)
 - Git source: `https://github.com/shanezchang/osko` (`main`), Root Directory `site`
 - Framework: Other (`framework: null`), Build Command `npm run build`, Output Directory `dist`
 - Rollback: `vercel rollback <previous-deployment-id> --scope shanes-projects-025e82ba`

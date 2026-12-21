@@ -1,6 +1,6 @@
 # Osko Website Design System (`DESIGN.md`)
 
-Visual identity, semantic tokens, and motion budget for the Osko public product website (`site/`, deployed at `https://osko-mac.vercel.app/` and `/zh/`).
+Visual identity, semantic tokens, and motion budget for the Osko public product website (`site/`, deployed at `https://osko-app.vercel.app/` and `/zh/`).
 
 ## Visual World — Swiss Precision Instrument Sheet
 

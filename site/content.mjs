@@ -1,5 +1,5 @@
 export const SITE_ORIGIN = new URL(
-  process.env.SITE_URL || "https://osko-mac.vercel.app",
+  process.env.SITE_URL || "https://osko-app.vercel.app",
 ).origin;
 export const VERSION = "1.8.1";
 export const TAG = `v${VERSION}`;

@@ -1,5 +1,5 @@
 // Only the production Osko website participates; previews, forks, and local demos stay untracked.
-const ALLOWED_ORIGIN = "https://osko-mac.vercel.app";
+const ALLOWED_ORIGIN = "https://osko-app.vercel.app";
 const ALLOWED_PATHS = ["/", "/zh/"];
 
 function isDntEnabled(nav, win) {
